@@ -1,0 +1,208 @@
+@import url('../../../../../resources/themes/tokens.css') layer(oxi-theme-defaults);
+
+/*
+ * OxiCloud design tokens.
+ *
+ * Structural scales and accessibility overrides. Visual defaults are imported
+ * from resources/themes/tokens.css. Each token whose value
+ * differs between modes uses `light-dark(LIGHT, DARK)`, which the browser
+ * resolves against the page's `color-scheme`.
+ *
+ * Mode switching:
+ *   • `<meta name="color-scheme" content="light dark">` in <head> declares
+ *     both schemes are supported.
+ *   • `:root { color-scheme: light dark }` (default) lets the UA follow the
+ *     OS preference (`prefers-color-scheme`).
+ *   • `html[data-color-scheme="light"]` / `…="dark"` force a specific mode.
+ *     The inline startup script sets the attribute from localStorage.
+ */
+
+@layer oxi-theme-defaults {
+:root {
+    /* Default: follow the OS preference. Overridden by html[data-color-scheme]. */
+    color-scheme: light dark;
+
+    /* ════════════════════════════════════════════════════════════════
+     * NON-COLOR DESIGN SCALES  (Fase 0 — fundamentos)
+     *
+     * Single source of truth for spacing, radius, typography, z-index,
+     * motion, elevation, breakpoints and density. Components are migrated
+     * onto these in Fase 1; until then raw px still coexist. Do NOT add
+     * raw px for spacing/radius/font-size in new code — consume a token.
+     * ════════════════════════════════════════════════════════════════ */
+
+    /* ── Layout shell ──────────────────────────────────────────── */
+    /* Fluid sidebar: tracks viewport but clamped to a sane band. */
+    --sidebar-width: clamp(220px, 18vw, 280px);
+    --sidebar-width-min: 200px; /* resizable rail floor (Fase 1) */
+    --sidebar-width-max: 320px; /* resizable rail ceiling (Fase 1) */
+    --sidebar-width-collapsed: 72px; /* icon-rail mode (Fase 1) */
+    --gutter: var(--space-6); /* shared topbar/content horizontal gutter (drops to 16px on phones) */
+    --grid-card-min: 200px; /* min width of a grid card (tightens on phones) */
+    --mobile-nav-height: 60px; /* fixed bottom bar, phones only */
+
+    /* ── Spacing — 4px grid ────────────────────────────────────── */
+    /* Direct steps are multiples of 4; half-steps (0-5/1-5/2-5/3-5)
+     * cover the high-frequency 2/6/10/14px raw values found in audit. */
+    --space-0: 0;
+    --space-px: 1px;
+    --space-0-5: 2px;
+    --space-1: 4px;
+    --space-1-5: 6px;
+    --space-2: 8px;
+    --space-2-5: 10px;
+    --space-3: 12px;
+    --space-3-5: 14px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-7: 28px;
+    --space-8: 32px;
+    --space-9: 36px;
+    --space-10: 40px;
+    --space-11: 44px;
+    --space-12: 48px;
+    --space-14: 56px;
+    --space-16: 64px;
+    --space-20: 80px;
+    --space-24: 96px;
+
+    /* ── Typography ────────────────────────────────────────────── */
+    /* Font families (single source — reset.css `*` consumes --font-sans). */
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+    /* Modular size scale in rem (root = 16px) so it honors user zoom.
+     * --text-base (14px) is the app body default. */
+    --text-2xs: 0.6875rem; /* 11px */
+    --text-xs: 0.75rem; /* 12px */
+    --text-sm: 0.8125rem; /* 13px */
+    --text-base: 0.875rem; /* 14px */
+    --text-md: 1rem; /* 16px */
+    --text-lg: 1.125rem; /* 18px */
+    --text-xl: 1.25rem; /* 20px */
+    --text-2xl: 1.5rem; /* 24px */
+    --text-3xl: 1.75rem; /* 28px */
+    --text-4xl: 2rem; /* 32px */
+    --text-5xl: 2.5rem; /* 40px */
+    --text-6xl: 3rem; /* 48px */
+
+    /* Line-heights (leading) — unitless ratios. */
+    --leading-none: 1;
+    --leading-tight: 1.25;
+    --leading-snug: 1.375;
+    --leading-normal: 1.5;
+    --leading-relaxed: 1.625;
+    --leading-loose: 1.8;
+
+    /* Font weights — numeric only (no bold/normal keywords). */
+    --weight-normal: 400;
+    --weight-medium: 500;
+    --weight-semibold: 600;
+    --weight-bold: 700;
+    --weight-extrabold: 800;
+
+    /* Letter-spacing (tracking) — em-relative. */
+    --tracking-tighter: -0.02em;
+    --tracking-tight: -0.01em;
+    --tracking-normal: 0;
+    --tracking-wide: 0.02em;
+    --tracking-wider: 0.04em;
+    --tracking-widest: 0.08em;
+
+    /* Prose measure — comfortable line length for running text. */
+    --measure-prose: 65ch;
+
+    /* Icon glyph sizing — separate axis from the text scale. */
+    --icon-xs: 12px;
+    --icon-sm: 14px;
+    --icon-md: 16px;
+    --icon-lg: 20px;
+    --icon-xl: 24px;
+
+    /* ── Z-index — semantic stacking layers ────────────────────── */
+    /* Gaps left between layers so new surfaces slot in without renumber. */
+    --z-below: -1;
+    --z-base: 0;
+    --z-raised: 10;
+    --z-sticky: 100;
+    --z-dropdown: 1000;
+    --z-overlay: 2000;
+    --z-drawer: 2500;
+    --z-modal: 3000;
+    --z-popover: 3500;
+    --z-toast: 4000;
+    --z-tooltip: 5000;
+    --z-notification: 6000;
+    --z-max: 9999;
+
+    /* ── Motion — durations + easing curves ────────────────────── */
+    --motion-instant: 0ms;
+    --motion-fast: 120ms;
+    --motion-base: 160ms;
+    --motion-moderate: 200ms;
+    --motion-slow: 300ms;
+    --motion-slower: 500ms;
+    --motion-spinner: 1s;
+    --spin-duration: var(--motion-spinner);
+    /* Decelerate is the default for entrances / positive feedback. */
+    --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+    --ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
+    --ease-in: cubic-bezier(0.4, 0, 1, 1);
+    --ease-out: cubic-bezier(0, 0, 0.2, 1);
+    --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+    /* ── Breakpoints (reference tokens) ────────────────────────── */
+    /* NOTE: @media cannot consume custom properties. These are the canonical
+     * values for JS (matchMedia) and documentation; consuming them in @media
+     * needs @custom-media via a postcss build step — pending dep approval. */
+    --bp-xs: 480px;
+    --bp-sm: 640px;
+    --bp-md: 768px;
+    --bp-lg: 1024px;
+    --bp-xl: 1280px;
+
+    /* ── Density — comfortable (default) vs compact ────────────── */
+    /* Gated by html[data-density="compact"] below. Consumed by list rows
+     * and controls in Fase 1. */
+    --density-row-py: var(--space-3); /* 12px */
+    --density-row-px: var(--space-3-5); /* 14px */
+    --density-gap: var(--space-3);
+    --density-control-h: 40px;
+
+    /* Built-in texture; visual defaults live in resources/themes/tokens.css. */
+    --brand-grain: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23g)'/></svg>");
+
+}
+}
+
+/* Explicit user choice overrides the OS preference. The inline startup script writes
+ * the attribute from localStorage before first paint. */
+html[data-color-scheme="light"] {
+    color-scheme: light;
+}
+
+html[data-color-scheme="dark"] {
+    color-scheme: dark;
+}
+
+/* Compact density — tighter rows/controls. Toggled by writing
+ * data-density="compact" on <html>; consumed by list/control CSS in Fase 1. */
+html[data-density="compact"] {
+    --density-row-py: var(--space-2); /* 8px */
+    --density-row-px: var(--space-2-5); /* 10px */
+    --density-gap: var(--space-2);
+    --density-control-h: 32px;
+}
+
+/* High-contrast border ramp (prefers-contrast: more). Lives here in the token
+ * layer — the only place raw colour values belong — so the "no raw hex outside
+ * variables/themes" invariant holds. The matching text-tier collapse + focus
+ * ring (token/outline only) stay in base/a11y.css. */
+@media (prefers-contrast: more) {
+    html:root {
+        --color-border: light-dark(#64748b, #94a3b8);
+        --color-border-light: light-dark(#64748b, #94a3b8);
+        --color-border-medium: light-dark(#475569, #cbd5e1);
+    }
+}

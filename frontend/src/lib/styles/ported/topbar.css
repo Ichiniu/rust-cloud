@@ -1,0 +1,249 @@
+/* Main content */
+.main-content {
+    flex-grow: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+/* Top bar */
+.top-bar {
+    /* One source for the bar's height: the scroll-away rule below and the
+       safe-area override on mobile both read it, so they cannot drift. */
+    --top-bar-h: 70px;
+
+    height: var(--top-bar-h);
+    min-height: var(--top-bar-h);
+    max-height: var(--top-bar-h);
+    background-color: var(--color-bg-surface);
+    border-bottom: 1px solid var(--color-border);
+    display: flex;
+    align-items: center;
+    padding: 0 var(--gutter);
+    justify-content: space-between;
+    flex-shrink: 0;
+    transition:
+        margin-top var(--motion-base) var(--ease-standard),
+        transform var(--motion-base) var(--ease-standard);
+}
+
+/* Scroll-away on SHORT viewports — the class is only ever set below 600px of
+   height (see `AppShell`), where 70px of permanent chrome is an eighth of the
+   window.
+
+   A negative margin rather than `display: none`: the bar is a flex item above
+   the scroll container, so collapsing its margin pulls the content up into
+   the space and animates, while the element itself stays in the DOM, in the
+   tab order and readable by assistive tech. The transform rides along so the
+   bar slides out rather than squashing. `+ 1px` for the bottom border, which
+   the height does not include. */
+.top-bar--hidden {
+    margin-top: calc(-1 * (var(--top-bar-h) + 1px));
+    transform: translateY(calc(-1 * (var(--top-bar-h) + 1px)));
+}
+
+/* Sidebar toggle button (hidden on desktop) */
+.sidebar-toggle {
+    display: none;
+    background: none;
+    border: none;
+    padding: var(--space-2-5);
+    cursor: pointer;
+    color: var(--color-text-secondary);
+    border-radius: var(--radius-lg);
+    transition:
+        background-color 0.2s,
+        color 0.2s;
+    margin-right: var(--space-3);
+    flex-shrink: 0;
+}
+
+.sidebar-toggle:hover {
+    background-color: var(--color-border);
+    border-color: var(--color-border-medium);
+}
+
+.sidebar-toggle i {
+    font-size: var(--text-xl);
+}
+
+/* Mobile search toggle button — hidden on desktop */
+.search-toggle-btn {
+    display: none;
+    background: none;
+    border: none;
+    padding: var(--space-2-5);
+    cursor: pointer;
+    color: var(--color-text-secondary);
+    border-radius: var(--radius-lg);
+    font-size: var(--text-lg);
+    transition:
+        background-color 0.2s,
+        color 0.2s;
+    flex-shrink: 0;
+}
+
+.search-toggle-btn:hover {
+    background-color: var(--color-border);
+}
+
+/* Back button inside expanded mobile search — hidden everywhere by default */
+.search-back-btn {
+    display: none;
+    background: none;
+    border: none;
+    padding: var(--space-2-5);
+    cursor: pointer;
+    color: var(--color-text-secondary);
+    border-radius: var(--radius-lg);
+    font-size: var(--text-lg);
+    transition:
+        background-color 0.2s,
+        color 0.2s;
+    flex-shrink: 0;
+}
+
+.search-back-btn:hover {
+    background-color: var(--color-border);
+    color: var(--color-text-heading);
+}
+
+/* Slot wrapping .search-container + #path-tooltip — it owns the flex slot
+   so the tooltip can absolutely overlay the search bar via inset:0 instead
+   of viewport-fixed positioning. */
+.search-slot {
+    flex-grow: 1;
+    max-width: 600px;
+    margin-right: var(--space-5);
+    position: relative;
+    display: flex;
+    align-items: center;
+
+    [dir="rtl"] & {
+        margin-left: var(--space-5);
+        margin-right: unset;
+    }
+}
+
+.search-container {
+    flex-grow: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.search-container input {
+    width: 100%;
+    padding: var(--space-3) 50px var(--space-3) var(--space-4);
+    border-radius: var(--radius-2xl);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-bg-input);
+    font-size: var(--text-base);
+    height: 46px;
+    color: var(--color-text-heading);
+    transition: all 0.2s ease;
+}
+
+.search-container input:hover {
+    border-color: var(--color-border-medium);
+    background-color: var(--color-bg-surface);
+}
+
+.search-container input:focus {
+    border-color: var(--color-accent);
+    background-color: var(--color-bg-surface);
+}
+
+.search-container input::placeholder {
+    color: var(--color-text-placeholder);
+}
+
+.search-button {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: var(--color-accent-gradient);
+    color: var(--color-on-accent);
+    border: none;
+    border-radius: var(--radius-xl);
+    width: 36px;
+    height: 36px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: filter 0.2s ease;
+
+    [dir="rtl"] & {
+        left: 6px;
+        right: unset;
+    }
+}
+
+.search-button:hover {
+    filter: brightness(1.05);
+}
+
+.search-button:active {
+    transform: translateY(-50%) scale(0.98);
+}
+
+.search-button i {
+    font-size: var(--text-base);
+}
+
+.user-controls {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+}
+
+/* Mobile responsive styles for top bar */
+@media (max-width: 768px) {
+    .top-bar {
+        /* Height and the scroll-away offset both follow from this. */
+        --top-bar-h: calc(70px + env(safe-area-inset-top, 0px));
+
+        padding: env(safe-area-inset-top, 0px) var(--space-4) 0;
+    }
+
+    .sidebar-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    /* Hide full search slot on mobile by default */
+    .search-slot {
+        display: none;
+    }
+
+    /* Show icon-only search button; push it to the right before user-controls */
+    .search-toggle-btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-left: auto;
+    }
+
+    /* Expanded mobile search: full-width overlay of the top bar */
+    .top-bar--search-active .search-back-btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .top-bar--search-active .search-slot {
+        display: flex;
+        flex-grow: 1;
+        max-width: none;
+        margin: 0;
+    }
+
+    .top-bar--search-active .sidebar-toggle,
+    .top-bar--search-active .search-toggle-btn,
+    .top-bar--search-active .user-controls {
+        display: none;
+    }
+}

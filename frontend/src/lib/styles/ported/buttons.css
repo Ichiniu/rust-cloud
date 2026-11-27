@@ -1,0 +1,324 @@
+.btn {
+    padding: var(--space-3) var(--space-3);
+    border-radius: var(--radius-2xl);
+    border: none;
+    cursor: pointer;
+    /* A button is never underlined. Belongs here rather than at the one
+       callsite that noticed: `.btn` on an <a> (the 404 page's "Go home")
+       otherwise keeps the UA's default underline, since nothing in the
+       base layer resets anchors. Harmless on <button>, which has no
+       underline to remove. */
+    text-decoration: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--text-base);
+    font-weight: var(--weight-medium);
+    gap: var(--space-2);
+    transition: all var(--motion-base) var(--ease-standard);
+}
+
+.btn i {
+    font-size: 15px;
+}
+
+/* Filled buttons are flat: no resting elevation, no hover glow. Hover is a
+   brightness nudge and a press is a gentle scale-down — the old warm blur
+   under every filled button read as a smudge against the new palette. */
+.btn-primary {
+    background: var(--color-accent-gradient);
+    color: var(--color-on-accent);
+}
+
+.btn-primary:hover {
+    filter: brightness(1.05);
+}
+
+.btn-primary:active {
+    transform: scale(0.98);
+    filter: brightness(0.97);
+}
+
+.btn-secondary {
+    background-color: var(--color-bg-hover);
+    color: var(--color-text-secondary);
+    border: 2px solid var(--color-border);
+}
+
+.btn-secondary:hover {
+    background-color: var(--color-bg-input-alt);
+    border-color: var(--color-border-medium);
+}
+
+.btn-secondary:active {
+    transform: scale(0.98);
+    background-color: var(--color-border);
+}
+
+.btn-danger {
+    background: var(--color-danger-gradient);
+    color: var(--color-danger-text);
+}
+
+.btn-danger:hover {
+    filter: brightness(1.05);
+}
+
+.btn-danger:active {
+    transform: scale(0.98);
+    filter: brightness(0.97);
+}
+
+/* ── State matrix: focus / disabled / loading ───────────────── */
+
+/* Keyboard focus ring (explicit so the gradient variants get a crisp ring;
+   mirrors the global a11y baseline). */
+.btn:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+}
+
+/* Disabled — dimmed, no hover lift, non-interactive. */
+.btn:disabled,
+.btn[disabled],
+.btn.is-disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
+    filter: none;
+    pointer-events: none;
+}
+
+/* Loading — hide the label, show an inline spinner, block interaction.
+   Toggle with the `.is-loading` class or `aria-busy="true"`. */
+.btn.is-loading,
+.btn[aria-busy="true"] {
+    position: relative;
+    color: transparent;
+    pointer-events: none;
+}
+
+.btn.is-loading::after,
+.btn[aria-busy="true"]::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 16px;
+    height: 16px;
+    margin: -8px 0 0 -8px;
+    border: 2px solid var(--color-on-accent);
+    border-top-color: transparent;
+    border-radius: var(--radius-full);
+    animation: spin var(--spin-duration) linear infinite;
+}
+
+/* The secondary button's text isn't white — tint its spinner to the text. */
+.btn-secondary.is-loading::after,
+.btn-secondary[aria-busy="true"]::after {
+    border-color: var(--color-text-secondary);
+    border-top-color: transparent;
+}
+
+/* ── Toolbar control height ─────────────────────────────────
+   The action cluster and the view cluster sit on the same row, so they
+   must be the same height — they should differ in STYLE (raised labelled
+   buttons vs a recessed segmented pill), never in metrics.
+
+   They used to differ by 5px, by accident: `.view-toggle` is
+   padding-and-children driven (32px child + 3px padding ×2 + 1px border
+   ×2 = 40px) while `.btn` is padding-and-text driven (var(--space-3) ×2
+   + a 21px line box at --text-base/--leading-normal = 45px). Both now
+   derive from `--density-control-h`, which is 40px at default density —
+   so this is a no-op on the current look and makes the two equal by
+   construction, including under compact density (32px), where the old
+   fixed 32px child would have kept the pill at 40px while the buttons
+   shrank.
+
+   The 8px subtracted below is the pill's own chrome: 3px padding and 1px
+   border on each side. */
+.view-toggle {
+    display: flex;
+    gap: var(--space-0-5);
+    height: var(--density-control-h);
+    padding: 3px;
+    background-color: var(--color-bg-muted);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--color-border);
+}
+
+/* Toolbar action buttons match the pill. Scoped to the action cluster so
+   dialog, form and inline buttons keep their own padding-driven sizing —
+   this is a toolbar alignment rule, not a change to `.btn` everywhere.
+   `padding-block: 0` because the explicit height replaces the vertical
+   padding; flex centring already handles the label. The batch-selection
+   bar is excluded: it replaces the cluster wholesale and carries its own
+   `batch-btn` sizing. */
+.action-buttons:not(.batch-selection-bar) .btn {
+    height: var(--density-control-h);
+    padding-block: 0;
+}
+
+.toggle-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(var(--density-control-h) - 8px);
+    height: calc(var(--density-control-h) - 8px);
+    background-color: transparent;
+    border: none;
+    border-radius: var(--radius-lg);
+    cursor: pointer;
+    color: var(--color-text-faint);
+    font-size: var(--text-base);
+    transition: all 0.2s ease;
+}
+
+.toggle-btn:hover {
+    background-color: var(--color-border);
+    color: var(--color-text-subtle);
+}
+
+.toggle-btn.active {
+    background-color: var(--color-border);
+    color: var(--color-accent);
+}
+
+.toggle-btn i {
+    pointer-events: none;
+}
+
+/* ── Group-by selector (inside .view-toggle) ────────────── */
+
+.view-toggle-separator {
+    width: 1px;
+    height: 20px;
+    flex-shrink: 0;
+    background: var(--color-border-medium);
+    align-self: center;
+    margin: 0 var(--space-1);
+}
+
+.view-toggle-separator.hidden {
+    display: none;
+}
+
+.group-by-selector {
+    display: flex;
+    align-items: center;
+    position: relative;
+    gap: var(--space-1);
+}
+
+.group-by-selector.hidden {
+    display: none;
+}
+
+.group-by-btn.active {
+    color: var(--color-accent);
+}
+
+/* Phones: the inline group-by label is what pushes the view toggles onto a
+   second action-bar row. The icon still names the active dimension, and the
+   button keeps its title/aria label. */
+@media (max-width: 640px) {
+    .group-by-btn:has(.group-by-label:not(:empty)) .group-by-label {
+        display: none;
+    }
+}
+
+/* Sort direction button — rotate the SVG icon when order is reversed */
+.sort-dir-btn .oxi-icon {
+    transition: transform 0.2s ease;
+}
+
+.sort-dir-btn.active .oxi-icon {
+    transform: rotate(180deg);
+}
+
+/* Active label shown inline next to the icon */
+.group-by-label {
+    display: none;
+    font-size: 0.78rem;
+    font-weight: var(--weight-semibold);
+    white-space: nowrap;
+}
+
+/* When a group-by is selected the label has text — expand the button to fit */
+.group-by-btn:has(.group-by-label:not(:empty)) {
+    width: auto;
+    padding: 0 var(--space-2);
+    gap: 5px;
+}
+
+.group-by-btn:has(.group-by-label:not(:empty)) .group-by-label {
+    display: inline;
+}
+
+.group-by-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 200;
+    min-width: 140px;
+    background: var(--color-bg-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 4px 16px var(--color-shadow);
+    padding: var(--space-1);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-0-5);
+}
+
+.group-by-menu.hidden {
+    display: none;
+}
+
+.group-by-option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1-5) var(--space-2-5);
+    border: none;
+    background: transparent;
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    font-size: 0.85rem;
+    color: var(--color-text);
+    text-align: left;
+    width: 100%;
+}
+
+.group-by-option:hover {
+    background: var(--color-border);
+}
+
+.group-by-option.active {
+    color: var(--color-accent);
+    font-weight: var(--weight-semibold);
+}
+
+.link-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--color-accent-text);
+    cursor: pointer;
+    font-size: var(--text-sm);
+}
+
+.link-btn:hover {
+    text-decoration: underline;
+}
+
+.link-btn--danger {
+    color: var(--color-danger-text);
+}
+
+.link-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    text-decoration: none;
+}

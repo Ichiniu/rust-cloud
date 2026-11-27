@@ -1,0 +1,570 @@
+[advisories]
+ignore = [
+    # paste unmaintained — transitive via azure_core 0.21.0 (latest available).
+    # No direct security impact; no upgrade path exists.
+    # keep warning "RUSTSEC-2024-0436",
+
+    # rand 0.7.3 unsound — transitive via http-types → azure_core 0.21.0.
+    # Only exploitable with a custom logger using rand::rng(); not applicable here.
+    "RUSTSEC-2026-0097",
+
+    # RUSTSEC-2023-0071 (Marvin Attack): rsa crate is a transitive dependency from jsonwebtoken.
+    # Not affected: This application uses HS256 for internal JWT signing and only performs
+    # RSA public key verification (not private key operations) for OIDC/OAuth2 tokens.
+    "RUSTSEC-2023-0071",
+
+    # rustls-webpki 0.101.7 — three advisories, all transitive via AWS SDK → rustls 0.21.12.
+    # aws-sdk-s3 1.x (latest) has not yet migrated to rustls 0.23.x; no upgrade path available.
+    # Severity: low — exploitation requires either a rogue CA or a MitM on AWS S3 infrastructure.
+    #   RUSTSEC-2026-0104: DoS via panic in CRL parsing (only if CRLs are processed).
+    #   RUSTSEC-2026-0098: URI name constraints ignored (requires CA misissuance).
+    #   RUSTSEC-2026-0099: Wildcard name constraint bypass (requires CA misissuance).
+    "RUSTSEC-2026-0104",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+
+    # h2 0.3.27 — RUSTSEC-2026-0258 "unbounded empty DATA frames"
+    # (GHSA-q83h-524g-xf6h). Transitive via aws-smithy-http-client 1.1.12
+    # → hyper 0.14.32 → h2 0.3.27. The patched line is 0.4.16+, but hyper
+    # 0.14's `h2 = "0.3"` requirement pins us to the 0.3.x branch which
+    # will not receive a backport — real fix requires aws-smithy-http-client
+    # to migrate to hyper 1.x (which our other h2 copy — 0.4.16, already
+    # bumped — is on). The 0.4.x copy is fixed via `cargo update`; this
+    # ignore covers only the 0.3.x chain.
+    #
+    # Severity: low (advisory's own classification). Attack is empty-DATA-
+    # frame flooding by a malicious HTTP/2 peer → memory pressure or panic.
+    # In this codebase h2 0.3.x runs strictly on the CLIENT side of AWS
+    # SDK requests to S3 endpoints. Exploitation requires either
+    # compromising AWS S3 (out-of-scope) or MitM with a valid TLS cert
+    # for the configured S3 host (bigger problem than the DoS). No
+    # data-integrity or auth impact; panic path contained by
+    # request-level unwind.
+    #
+    # Un-ignore trigger: aws-smithy-http-client releases a version that
+    # switches to hyper 1.x (checkable with `cargo tree -i h2@0.3` — the
+    # command returns no rows once the chain is gone). Track upstream at
+    # https://github.com/smithy-lang/smithy-rs/issues (search "hyper 1").
+    "RUSTSEC-2026-0258",
+
+    # instant unmaintained — transitive via azure_core 0.21.0 (latest available).
+    # No direct security impact; no upgrade path exists.
+    "RUSTSEC-2024-0384",
+
+    # azure_core 0.21.0 writes the `authorization` header value to logs —
+    # `policies/transport.rs` does `debug!("…{request:#?}")` over the whole
+    # request. For a SharedKey entry that value is the per-request HMAC
+    # signature; for a SAS entry it is the token. Severity 6.5 (medium).
+    #
+    # The advisory says "upgrade to >=0.22.0". That version does not exist:
+    # `azure_core` jumped 0.21 → 1.x, and `azure_storage_blobs` never left
+    # 0.21.0 before being archived. So the stated remedy IS the official-SDK
+    # migration, tracked separately alongside the quick-xml pair above.
+    #
+    # Not reachable at our log levels: the line is `debug!` on the
+    # `azure_core::policies::transport` target, and the default filter is
+    # `info`. It fires only if an operator explicitly asks for
+    # `RUST_LOG=…,azure_core=debug`, which is not hypothetical — that is the
+    # invocation used to diagnose the Azurite migration hang. **Do not run
+    # `azure_core=debug` against a real Azure account**; it prints request
+    # signatures to the terminal. Against Azurite it only exposes the
+    # published dev key's signatures.
+    #
+    # A subscriber-level directive pinning that target off was prototyped
+    # and rejected 2026-09-02 — not worth carrying a filter hack for a
+    # dependency being replaced.
+    #
+    # Un-ignore trigger: the azure_storage_blob 1.x migration lands
+    # (`cargo tree -i azure_core@0.21` returns no rows).
+    "RUSTSEC-2026-0275",
+
+    # quick-xml 0.31.0 — transitive via azure_core 0.21.0 (unofficial SDK,
+    # now archived). Our direct dep is already on 0.41.0; the 0.31 copy is
+    # only reachable through the azure_storage_blobs chain, which parses
+    # XML responses received from Azure Storage over TLS. Neither CVE is
+    # exploitable without attacker-controlled XML, so the vector requires
+    # MitM of the TLS channel to Azure (or a compromised storage
+    # endpoint). Real fix is migrating to the official azure_core 1.0 /
+    # azure_storage_blob 1.0 SDK — tracked separately.
+    #   RUSTSEC-2026-0195: unbounded ns-declaration allocation → mem-DoS
+    #   RUSTSEC-2026-0194: quadratic dup-attribute check → CPU-DoS
+    "RUSTSEC-2026-0195",
+    "RUSTSEC-2026-0194",
+
+    # azure_core 0.21.0 — "Legacy azure_core writes the authorization
+    # header value to logs" (RUSTSEC-2026-0275, 6.5 medium). Same
+    # unofficial archived SDK, same absent upgrade path as the other
+    # 0.21.0-chain advisories above: the advisory's "upgrade to
+    # >=0.22.0" applies to the official azure_core crate line, not to
+    # the archived 0.21.0 we're pinned on via the unofficial
+    # azure_storage_blobs SDK. Real fix is the official azure_core 1.0 /
+    # azure_storage_blob 1.0 SDK migration tracked separately (memory
+    # project_azure_sdk_migration_pending) — blocked upstream by the
+    # 1.0 SDK dropping shared-key auth.
+    #
+    # Exposure in this codebase is narrow. The advisory covers the
+    # HTTP client emitting the `Authorization` header value into log
+    # records; for our Azure backend usage that header value is
+    # `SharedKey <account>:<HMAC-SHA256>` — the shared key itself
+    # never appears, only a per-request HMAC signature bound to the
+    # request's `x-ms-date` and unusable outside the ~15 min clock-skew
+    # window. Reaching the log path further requires (a) an Azure
+    # backend actually being configured (S3 and local are the
+    # alternatives) and (b) the tracing subscriber emitting DEBUG
+    # records for the `azure_core` target — production defaults are
+    # INFO. Under both conditions the worst-case leak is replay of
+    # individual object operations within the skew window by an
+    # attacker who already has production log read access; the shared
+    # key cannot be derived.
+    #
+    # Un-ignore trigger: the official azure_core 1.0 migration lands —
+    # at which point this entry and the other azure_core 0.21.0-chain
+    # entries above (RUSTSEC-2026-0097, -2024-0384, -2026-0195,
+    # -2026-0194) all go away together.
+    "RUSTSEC-2026-0275",
+
+    # wasmtime 43.0.2 — "Stores can mix up type indices between engines"
+    # (GHSA-hgjw-h833-99q9). Transitive via extism 1.30.0 (latest published;
+    # extism `main` still pins wasmtime 43, no upgrade path). The advisory
+    # has no patched 43.x — fix requires wasmtime >=46.0.2 or >=47.0.3, and
+    # forcing that via [patch.crates-io] would break extism (three major
+    # wasmtime API bumps between 43 and 46). Real fix waits on extism
+    # upstream to migrate.
+    #
+    # Runtime exposure is zero in default deployments:
+    #   - `plugins` is an OPT-IN build feature; default builds and the CI
+    #     release binary don't link wasmtime at all.
+    #   - Runtime activation additionally requires OXICLOUD_ENABLE_PLUGINS=true.
+    #   - Plugin binaries are ADMIN-SUPPLIED, not attacker input.
+    #   - The advisory's attack pattern is multi-Engine Store-sharing;
+    #     OxiCloud's plugin runtime creates one fresh Plugin per invocation
+    #     with its own Store (see infrastructure/services/plugins/runtime.rs).
+    "RUSTSEC-2026-0222",
+
+    # wasmtime 43.0.2 — "Filesystem sandbox escape when paths or symlinks
+    # contain trailing slashes" (RUSTSEC-2026-0269, 8.8 high). Same crate,
+    # same chain and same absent upgrade path as RUSTSEC-2026-0222 above:
+    # extism 1.30.0 is the latest published and pins wasmtime 43, while the
+    # advisory's fixed releases are >=24.0.13 <25, >=36.0.14 <37,
+    # >=46.0.3 <47, >=47.0.4 — none in the 43.x line, so there is no
+    # version satisfying extism's requirement that carries the fix.
+    #
+    # NOT REACHABLE, and for a stronger reason than the build-feature
+    # gating: this is a WASI filesystem sandbox escape, and OxiCloud's
+    # plugin runtime gives plugins no filesystem to escape from.
+    # `plugins/runtime.rs::compile` builds every plugin with
+    # `.with_wasi(false)` and declares no `allowed_paths`, so there are no
+    # preopened directories — the escape needs one to traverse out of.
+    # `.disallow_all_hosts()` removes outbound network on the same path.
+    #
+    # The build-level gating from the entry above still applies on top:
+    # `plugins` is opt-in and absent from `default`, so the CI release
+    # binary does not link wasmtime; runtime activation additionally needs
+    # OXICLOUD_ENABLE_PLUGINS=true; and plugin binaries are admin-supplied,
+    # not attacker input.
+    #
+    # Un-ignore trigger: EITHER extism releases a version on wasmtime
+    # >=46.0.3 (check with `cargo tree -i wasmtime --features plugins`),
+    # OR `plugins/runtime.rs` gains `allowed_paths` / `with_wasi(true)` —
+    # at which point this stops being unreachable and blocks release
+    # rather than being ignored.
+    "RUSTSEC-2026-0269",
+
+    # wasmtime 43.0.2 — "Component async-lifted callback result count is
+    # unvalidated, causing a native stack buffer overflow"
+    # (RUSTSEC-2026-0327, 9.3 critical). Same crate, same chain, same
+    # absent upgrade path as the two wasmtime entries above: extism
+    # 1.30.0 is the latest published and pins `wasmtime ^43`, while the
+    # advisory's fixed releases are >=48.0.4 <49 or >=49.0.2 — three
+    # major bumps away. No version satisfying extism's requirement
+    # carries the fix.
+    #
+    # NOT REACHABLE through our usage: the advisory is specific to the
+    # WebAssembly **Component Model** (async-lifted exports with
+    # callback-style result signatures). Extism's PDK targets **core**
+    # WebAssembly with a host-defined calling convention — our plugin
+    # runtime never instantiates a Component via wasmtime's
+    # `wasmtime::component::*` API. `plugins/runtime.rs::compile` loads
+    # the plugin through `extism::Plugin::new`, which internally uses
+    # `wasmtime::Module` / `Instance`, not `Component`. The
+    # vulnerable code path has no caller in this build.
+    #
+    # The build-level gating from the entries above still applies on
+    # top: `plugins` is opt-in and absent from `default`, so the CI
+    # release binary does not link wasmtime; runtime activation
+    # additionally needs OXICLOUD_ENABLE_PLUGINS=true; plugin binaries
+    # are admin-supplied, not attacker input.
+    #
+    # Un-ignore trigger: EITHER extism releases a version on wasmtime
+    # >=48.0.4 / >=49.0.2 (check with `cargo tree -i wasmtime
+    # --features plugins`), OR OxiCloud starts loading WASM Components
+    # directly via `wasmtime::component::*` — at which point the
+    # unreachability argument no longer holds.
+    "RUSTSEC-2026-0327",
+
+    # wasmtime 43.0.2 — "Dynamic record lifting can allocate beyond the
+    # hostcall fuel limit" (RUSTSEC-2026-0316, 1.0 low). Same crate,
+    # same chain, same absent upgrade path: fixed releases are
+    # >=36.0.16 <37, >=48.0.3 <49, >=49.0.1 — none in 43.x, so no
+    # version satisfies extism's `^43` requirement with the fix.
+    #
+    # NOT REACHABLE for the same reason as RUSTSEC-2026-0327: "record
+    # lifting" is a WASM Component Model concept (lifting Rust-side
+    # structs across the component ABI boundary). Extism uses core
+    # WebAssembly only — no `wasmtime::component::*` API usage in
+    # `plugins/runtime.rs`.
+    #
+    # Severity 1.0 (low) — fuel-limit bypass → memory overshoot by a
+    # bounded factor; no RCE, no sandbox escape, no data integrity
+    # impact. Combined with the Component-Model unreachability and the
+    # standard build-feature gating, the real-world exposure is nil.
+    #
+    # Un-ignore trigger: same as RUSTSEC-2026-0327 above.
+    "RUSTSEC-2026-0316",
+
+    # wasmtime 43.0.2 — three advisories published 2026-10-14, same crate,
+    # same `extism 1.30.0` chain, same absent upgrade path as the two
+    # wasmtime entries above: extism pins `wasmtime ^43` and the fixed
+    # releases for all three are >=48.0.6 <49 or >=49.0.3 — out of range.
+    #
+    # All three target the WebAssembly **Component Model**, which extism's
+    # PDK does not use (plugins/runtime.rs loads core `wasmtime::Module` /
+    # `Instance`, never `wasmtime::component::*`). Same unreachability
+    # argument as RUSTSEC-2026-0327; the standard `--features plugins`
+    # build-gate + `OXICLOUD_ENABLE_PLUGINS=true` runtime gate still apply
+    # on top.
+    #
+    #   RUSTSEC-2026-0362: async-entrypoint not enforced on component
+    #                      lifted exports (Component Model only).
+    #   RUSTSEC-2026-0363: handle tables capped only per-instance,
+    #                      charged to no resource limit (Component
+    #                      Model resource handles).
+    #   RUSTSEC-2026-0359: stack overflow dropping a long chain of
+    #                      recursive types (Component Model type
+    #                      elaboration).
+    #
+    # Un-ignore trigger: same as RUSTSEC-2026-0327 above — extism moves
+    # to wasmtime >=48.0.6 / >=49.0.3, OR OxiCloud starts using
+    # `wasmtime::component::*` directly.
+    "RUSTSEC-2026-0362",
+    "RUSTSEC-2026-0363",
+    "RUSTSEC-2026-0359",
+
+    # wasmtime 49.0.4 / wasmtime-wasi 49.0.4 — four advisories published
+    # 2026-10-29, same crate, same `extism 1.41.0` chain, same absent
+    # upgrade path: extism 1.41's internal subcrates pin
+    # `wasmtime-* = "=49.0.4"` exactly, and the fixed releases are
+    # >=49.0.5 <50 or >=50.0.1 — a point bump that extism has not
+    # released yet (`cargo update wasmtime` is a no-op; `cargo search
+    # extism` still shows 1.41.0 as the latest). We cannot force the
+    # bump via [patch.crates-io] without also patching every exact-
+    # version internal pin extism threads through `wasmtime-environ`,
+    # `wasmtime-internal-core`, `wasmtime-internal-cache`, …
+    #
+    # Standard build-feature gating applies: `plugins` is OPT-IN and
+    # absent from `default`, so the CI release binary does not link
+    # wasmtime at all; runtime activation needs
+    # OXICLOUD_ENABLE_PLUGINS=true; plugin binaries are admin-supplied,
+    # not attacker input. Per-advisory exposure on top:
+    #
+    #   RUSTSEC-2026-0420 (6.4 medium) — wasip3 UDP `send` can deliver
+    #     a datagram to an address only allowed for receiving. Not
+    #     reachable: `plugins/runtime.rs::compile` builds every plugin
+    #     with `.with_wasi(false)` and `.disallow_all_hosts()`, so no
+    #     wasip3 UDP sockets exist in the plugin sandbox.
+    #
+    #   RUSTSEC-2026-0422 (1.8 low) — typed functions with `i31` /
+    #     `nullref` arguments may panic due to insufficient type-check.
+    #     DoS only, bounded by `catch_unwind` at the plugin invocation
+    #     boundary; no RCE, no sandbox escape.
+    #
+    #   RUSTSEC-2026-0423 — cross-engine type confusion with host-
+    #     created struct-types-with-supertypes. Attack pattern requires
+    #     multi-Engine Store sharing, which `plugins/runtime.rs` does
+    #     not do (fresh Plugin + Store per invocation).
+    #
+    #   RUSTSEC-2026-0424 — unchecked memory usage in transferring
+    #     borrowed resources between components. Component Model only,
+    #     same unreachability as RUSTSEC-2026-0327 / -0362 / -0363 /
+    #     -0359 above: extism uses core WebAssembly, no
+    #     `wasmtime::component::*` API usage in our plugin runtime.
+    #
+    # Un-ignore trigger: extism releases a version on wasmtime
+    # >=49.0.5 / >=50.0.1 (check with `cargo tree -i wasmtime
+    # --features plugins`). Longer-term: the plugin system itself may
+    # be retired — nobody runs it in production — at which point
+    # extism + wasmtime + a dozen allow-list entries become
+    # removable in one sweep.
+    "RUSTSEC-2026-0420",
+    "RUSTSEC-2026-0422",
+    "RUSTSEC-2026-0423",
+    "RUSTSEC-2026-0424",
+
+    # wasmtime 49.0.4 / wasmtime-wasi 49.0.4 — eight advisories published
+    # 2026-11-16 plus RUSTSEC-2026-0587 published 2026-11-19. Same crate,
+    # same `extism 1.41.0` chain, same absent upgrade path as the four
+    # entries above: fixed releases are wasmtime >=49.0.6 (49.0.7 for
+    # -0587) or >=50.0.2, but extism 1.41 pins `wasmtime-* = "=49.0.4"`
+    # exactly — `cargo update -p wasmtime` is a no-op, and extism has
+    # not shipped a point release yet (`cargo search extism` still at
+    # 1.41.0).
+    #
+    # Build-feature gating applies for every entry: `plugins` is OPT-IN
+    # and absent from `default`, so the CI release binary does not link
+    # wasmtime at all; runtime activation needs
+    # OXICLOUD_ENABLE_PLUGINS=true; plugin binaries are admin-supplied,
+    # not attacker input. Per-advisory exposure on top:
+    #
+    #   RUSTSEC-2026-0566 — wasmtime-wasi: unbounded host memory growth
+    #     via empty writes to `AsyncWriteStream`. Not reachable:
+    #     `plugins/runtime.rs::compile` builds every plugin with
+    #     `.with_wasi(false)`, so WASI streams are not instantiated in
+    #     the plugin sandbox at all.
+    #
+    #   RUSTSEC-2026-0567 — abort in wasmtime builds WITHOUT the
+    #     `threads` cargo feature. Extism's default wasmtime build
+    #     enables `threads`; the vulnerable `cfg(not(feature=...))`
+    #     branch has no compilation path in this tree.
+    #
+    #   RUSTSEC-2026-0568 (4.7 medium) — stale GC heap base pointer in
+    #     compiled code lets a Wasm guest abort the host process. DoS
+    #     (abort) only, bounded by `catch_unwind` at the plugin
+    #     invocation boundary; no RCE, no sandbox escape. Admin-
+    #     supplied plugin binaries, not attacker-controlled Wasm.
+    #
+    #   RUSTSEC-2026-0569 — panic in `Caller::get_module_export` when a
+    #     host function isn't called from WebAssembly. Our host-side
+    #     code never invokes this API — extism manages plugin exports
+    #     via its own plugin-handle wrapper, not `Caller::`. Even if
+    #     reached, bounded by `catch_unwind`.
+    #
+    #   RUSTSEC-2026-0570 (2.2 low) — abort in wasmtime builds WITHOUT
+    #     the `gc` cargo feature. Same cfg-gated class as -0567;
+    #     extism's wasmtime build enables `gc` by default, so the
+    #     vulnerable branch is not compiled.
+    #
+    #   RUSTSEC-2026-0571 — wasmtime-wasi-http: empty-body writes can
+    #     result in unbounded heap usage with HTTP/2. Not reachable:
+    #     plugins run with `.disallow_all_hosts()` (no outbound
+    #     network) and the wasmtime-wasi-http module is not wired into
+    #     `plugins/runtime.rs` at all.
+    #
+    #   RUSTSEC-2026-0572 (3.1 low) — panic when a component cancels a
+    #     stream or future copy on the wrong end. Component Model only,
+    #     same unreachability as the four 2026-10-29 entries above:
+    #     extism uses core WebAssembly, no `wasmtime::component::*`
+    #     usage in our plugin runtime.
+    #
+    #   RUSTSEC-2026-0573 — process abort when a GC heap's reservation
+    #     isn't a multiple of the page size. Admin-supplied plugins,
+    #     not attacker input; DoS only (abort), bounded by
+    #     `catch_unwind`.
+    #
+    #   RUSTSEC-2026-0587 (7.5 high) — WASI filesystem sandbox escape
+    #     on Windows through a drive-prefixed path component. Not
+    #     applicable in OxiCloud's target environment:
+    #       * OxiCloud targets Linux servers; Windows is not a shipped
+    #         deployment target, and the vulnerability is Windows-only
+    #         (drive-letter path parsing).
+    #       * `plugins/runtime.rs::compile` builds every plugin with
+    #         `.with_wasi(false)` and declares no `allowed_paths`, so
+    #         plugins have no WASI filesystem to escape from on any OS.
+    #     The high-severity grade reflects the WASI-filesystem assumption
+    #     the advisory makes about typical consumers; neither assumption
+    #     holds here.
+    #
+    # Un-ignore trigger: extism releases a version on wasmtime
+    # >=49.0.7 (check with `cargo tree -i wasmtime --features plugins`).
+    # Longer-term same note as earlier wasmtime blocks: the plugin
+    # system itself may be retired — nobody runs it in production —
+    # at which point extism + wasmtime + a dozen allow-list entries
+    # become removable in one sweep.
+    "RUSTSEC-2026-0566",
+    "RUSTSEC-2026-0567",
+    "RUSTSEC-2026-0568",
+    "RUSTSEC-2026-0569",
+    "RUSTSEC-2026-0570",
+    "RUSTSEC-2026-0571",
+    "RUSTSEC-2026-0572",
+    "RUSTSEC-2026-0573",
+    "RUSTSEC-2026-0587",
+
+    # zstd 0.13.3 / zstd-safe 7.3.0 — three advisories on the same
+    # wasmtime chain. Same gating story as the five wasmtime entries
+    # above: `plugins` is an opt-in build feature + runtime gate
+    # (`OXICLOUD_ENABLE_PLUGINS=true`) + plugin binaries are admin-
+    # supplied, not attacker input. The tantivy copy of zstd — the
+    # one that touches user-controlled search index data — is on
+    # zstd 0.14.3 + zstd-safe 8.2.0 + zstd-sys 2.1.2, fully fixed.
+    # These three entries cover the wasmtime-only remainder.
+    #
+    # Chain:
+    #   extism 1.41.0 (latest) → wasmtime 49.0.4
+    #     → wasmtime-internal-cache 49.0.4 → zstd 0.13.3
+    #     → zstd-safe 7.3.0
+    # Extism pins `wasmtime ^49`; wasmtime 50 bumps the API; no
+    # upgrade path without a wasmtime major bump upstream.
+    #
+    #   RUSTSEC-2026-0391 — "Data from an abandoned stream leaks into
+    #     the next stream on a reused context" (zstd 0.13.3, fixed in
+    #     >=0.14.3). NOT REACHABLE in this build: wasmtime uses zstd
+    #     only for its MODULE CACHE, which (de)compresses the engine's
+    #     own serialised module artifacts, not attacker input. The
+    #     "reused context" leak requires attacker-controlled sequential
+    #     compressions through the same context — admin-supplied
+    #     plugins are compiled by wasmtime once per `Engine::new` and
+    #     cached independently; no shared-context attack surface.
+    #
+    #   RUSTSEC-2026-0403 — "Uninitialized memory exposed when streaming
+    #     decompression of a legacy frame fails" (zstd-safe 7.3.0, fixed
+    #     in >=8.2.0). NOT REACHABLE: wasmtime writes modern zstd frames
+    #     into its cache and reads back the same shape it wrote. The
+    #     legacy-frame decompression path has no caller in a wasmtime
+    #     cache lifecycle; the vulnerability needs an attacker-crafted
+    #     legacy-framed input through the Seekable/streaming API, which
+    #     wasmtime cache does not accept.
+    #
+    #   RUSTSEC-2026-0398 — "`Seekable::decompress` sets a Vec length
+    #     beyond its capacity for offsets past the end" (zstd-safe
+    #     7.3.0, fixed in >=8.2.0). NOT REACHABLE: `Seekable` is the
+    #     zstd Rust binding's seekable-archive API, used neither by
+    #     wasmtime (which (de)serialises whole module blobs) nor by
+    #     any direct OxiCloud code. `cargo tree -i zstd-safe@7.3.0`
+    #     confirms the single reachable path is wasmtime-internal-cache.
+    #
+    # The build-level gating from the entries above still applies on
+    # top: `plugins` is opt-in and absent from `default`, so the CI
+    # release binary does not link wasmtime; runtime activation
+    # additionally needs OXICLOUD_ENABLE_PLUGINS=true; and plugin
+    # binaries are admin-supplied, not attacker input.
+    #
+    # Un-ignore trigger: EITHER extism releases a version on wasmtime
+    # >=50 (which pulls zstd 0.14.3 + zstd-safe 8.2.0 natively; check
+    # with `cargo tree -i zstd@0.13`), OR OxiCloud starts using the
+    # vulnerable zstd APIs (`Seekable`, legacy-frame streaming,
+    # reused-context compression) directly — at which point the
+    # unreachability argument no longer holds.
+    "RUSTSEC-2026-0391",
+    "RUSTSEC-2026-0398",
+    "RUSTSEC-2026-0403",
+
+    # rustls-pemfile 2.2.0 — "rustls-pemfile is unmaintained"
+    # (RUSTSEC-2025-0134). Transitive via
+    # `testcontainers 0.25.2 → bollard 0.19.4 → rustls-pemfile 2.2.0`
+    # on the DEV-dependency tree only (testcontainers is pulled by
+    # `--features integration_tests`). Never compiled into the production
+    # binary. The crate is deprecated in favour of `rustls-pki-types`
+    # which bollard has not yet adopted.
+    #
+    # Severity: informational (unmaintained, no CVE). Even if a
+    # security issue surfaced later, exposure is bounded to the
+    # integration-test harness talking to the local test Postgres
+    # container over a trusted socket — no attacker-controlled TLS
+    # material reaches the parser.
+    #
+    # Un-ignore trigger: bollard drops `rustls-pemfile` for
+    # `rustls-pki-types`, OR testcontainers 0.26+ cuts the bollard dep.
+    "RUSTSEC-2025-0134",
+
+    # astral-tokio-tar 0.5.6 — tar extraction advisories, transitive via
+    # testcontainers → testcontainers-modules, a DEV-dependency used only by
+    # the `--features integration_tests` harness to spin up throwaway Postgres
+    # containers. Never compiled into the production binary and never fed
+    # attacker-controlled tar input — the only archives extracted are the
+    # official Postgres images the test harness pulls. testcontainers 0.25.2
+    # pins astral-tokio-tar to ^0.5, so the fixed 0.6.x is not reachable
+    # without a testcontainers major bump (tracked separately).
+    #   RUSTSEC-2026-0145 / -0112: PAX header desynchronization
+    #   RUSTSEC-2026-0113: unpack_in symlink-following chmod
+    #   RUSTSEC-2026-0066: insufficient PAX extension validation (low)
+    "RUSTSEC-2026-0145",
+    "RUSTSEC-2026-0112",
+    "RUSTSEC-2026-0113",
+    "RUSTSEC-2026-0066",
+
+    # crypto-bigint 0.5.5 — "Multiple timing variability issues in operations
+    # intended to be constant-time" (RUSTSEC-2026-0387, fixed in >=0.7.6).
+    #
+    # NO UPGRADE PATH, and the blocker is one crate:
+    #
+    #   crypto-bigint 0.5.5
+    #     <- elliptic-curve 0.13.8  (requires crypto-bigint ^0.5)
+    #          <- opaque-ke 3.0.0   (requires elliptic-curve ^0.13)  [direct dep]
+    #          <- p256 0.13 / p384 0.13 <- jsonwebtoken 10.4.0
+    #     <- aws-sigv4 1.6.0 <- aws-sdk-s3
+    #
+    # `cargo update -p crypto-bigint --precise 0.7.6` fails on
+    # elliptic-curve's `^0.5` requirement. The rest of the stack HAS moved
+    # (elliptic-curve 0.14.2, p256 0.14.0, jsonwebtoken 11.1.0,
+    # aws-sigv4 1.6.3), but bumping those does not help: cargo would resolve
+    # crypto-bigint 0.7.x ALONGSIDE 0.5.5, which stays in the tree for
+    # opaque-ke, so the advisory still fires. opaque-ke's only release newer
+    # than 3.0.0 is 4.1.0-pre.2 — a pre-release, and this is the
+    # password-authentication path, so adopting unaudited pre-release crypto
+    # to retire a timing-variability advisory is the worse side of the trade.
+    #
+    # EXPOSURE, by whether the path has a secret operand:
+    #   * opaque-ke / OPAQUE PAKE — the one that matters. Secret scalars
+    #     derived from password material.
+    #   * aws-sigv4 `sigv4a` — private-key ECDSA. The feature is enabled in
+    #     Cargo.toml, but only exercised if an S3 backend actually signs with
+    #     sigv4a (multi-region access points).
+    #   * jsonwebtoken ES256/ES384 — negligible. `oidc_service.rs` maps JWKS
+    #     key algorithms, i.e. VERIFICATION against the IdP's public keys;
+    #     no secret operand. Our own tokens are HS256.
+    #
+    # Exploiting timing variability needs low-noise measurement of those
+    # operations — realistically a co-located attacker on a self-hosted box,
+    # not a remote one.
+    #
+    # UNBLOCK CONDITION: opaque-ke 4.x stable -> elliptic-curve 0.14 ->
+    # crypto-bigint >=0.7.6. Tracked in AtalayaLabs/OxiCloud#834; re-check
+    # whenever `cargo search opaque-ke` shows a non-pre-release 4.x.
+    "RUSTSEC-2026-0387",
+
+    # RUSTSEC-2026-0459 — libsqlite3-sys 0.30.1, C SQLite CVE-2026-119375.
+    #
+    # NOT COMPILED. That is a stronger claim than the rest of this file
+    # makes: the other entries argue that code which IS linked cannot be
+    # driven to the vulnerable path. This one is never built at all.
+    #
+    # Four confirmations, cheapest first:
+    #   * `Cargo.toml` asks sqlx for `postgres` only — no `sqlite` feature,
+    #     and none of our features imply one.
+    #   * zero occurrences of "sqlite" under `src/` or `migrations/`.
+    #   * `cargo tree -e features -i libsqlite3-sys` prints "nothing to
+    #     print", and still nothing with `--target all`: the crate is not
+    #     in the resolved dependency graph for ANY target.
+    #   * `nm target/debug/oxicloud | grep -ci sqlite3` → 0. The C SQLite
+    #     amalgamation is not in the artifact.
+    #
+    # Why cargo-audit reports it regardless: it reads Cargo.lock, and the
+    # lockfile is FEATURE-AGNOSTIC — it records optional dependencies of
+    # packages in the resolve whether or not a feature enables them.
+    # `sqlx-sqlite` is an optional dep of sqlx, so it and its
+    # `libsqlite3-sys` both get lock entries. Confirmed not to be historical
+    # residue: a lockfile generated from scratch against our postgres-only
+    # feature list still contains both. `default-features = false` does not
+    # change it either. No manifest change on our side removes the entry.
+    #
+    # There is no upgrade either, which is worth recording because the
+    # advisory's remedy reads "upgrade to >=0.39.0":
+    #   * sqlx-sqlite 0.8.6 requires `libsqlite3-sys ^0.30.1`, so
+    #     `cargo update -p libsqlite3-sys --precise 0.39.0` cannot resolve.
+    #   * sqlx-sqlite 0.9.0 (newest, 2026-05-21) requires
+    #     `>=0.30.1, <0.38.0`. So even a full sqlx major upgrade — which
+    #     this advisory would not justify on its own — does NOT satisfy it.
+    #
+    # UNBLOCK CONDITION: a sqlx release whose `sqlx-sqlite` accepts
+    # `libsqlite3-sys >= 0.39`. Upstream has to widen that range; nothing
+    # here can. Re-check the dependency range on the newest `sqlx-sqlite`,
+    # and keep `cargo tree -i libsqlite3-sys` empty — if that ever prints a
+    # path, sqlite got enabled by something and this entry is void.
+    #
+    # For whoever reads this file next: this whole CLASS of entry — "in the
+    # lock, not in the binary" — disappears under `cargo auditable build` +
+    # `cargo audit bin <binary>`, which audits the actually-linked
+    # dependency list instead of the lockfile. It would also retire the
+    # `plugins`-is-opt-in arguments above. Deferred, not rejected.
+    "RUSTSEC-2026-0459",
+]

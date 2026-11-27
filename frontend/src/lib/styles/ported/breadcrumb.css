@@ -1,0 +1,89 @@
+/* Breadcrumb */
+.breadcrumb {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-bottom: 15px;
+    font-size: var(--text-base);
+    color: var(--color-text-medium);
+    gap: var(--space-0-5);
+}
+
+.breadcrumb-item {
+    padding: var(--space-0-5) var(--space-1);
+    border-radius: var(--radius-sm);
+    border: 2px solid transparent;
+    transition:
+        background 0.15s,
+        color 0.15s;
+}
+
+.breadcrumb-link {
+    cursor: pointer;
+    color: var(--color-text-muted);
+    /* No underline at rest OR on hover — Ed's 2026-07-26 UX call: the
+       hover background alone is enough affordance, and the pre-fix
+       browser-default underline mixed awkwardly with the bold-leaf
+       styling (leaf was bold+plain, root link was underlined+plain,
+       and the styling difference read as "these do different things"
+       when in fact both are simple navigations). Uniform link chrome
+       via background-on-hover; the bold-current class flags the leaf. */
+    text-decoration: none;
+}
+
+/* Armed as a drop destination — same orange, same solid 2px, same rounding
+   as the sidebar rows and the `/files` view frame, so one look means "the
+   files land here" wherever it appears.
+
+   `--radius-md` rather than the `--radius-xl` those two use: a crumb is a
+   ~26px chip, and a 10px radius on it reads as a pill rather than as the
+   same frame scaled down. The 2px transparent border on `.breadcrumb-item`
+   above is what keeps this from shifting the trail's layout when it
+   appears. */
+.breadcrumb-link.drop-target {
+    background-color: var(--color-warning-ring);
+    border: 2px solid var(--color-warning-border);
+    border-radius: var(--radius-md);
+}
+
+.breadcrumb-link:hover {
+    color: var(--color-accent);
+    background: var(--color-accent-bg);
+}
+
+/* Applied to the LEAF crumb (last visible item in the chain) so it
+   reads as "you are here". Every crumb — leaf included — is now a
+   link (Ed's 2026-07-26 UX ask: from `/search` the fastest way to
+   jump into the searched folder is to click its name in the crumb
+   trail; making the leaf clickable serves that path with zero extra
+   clicks). Only the bold weight distinguishes it from an intermediate. */
+.breadcrumb-current {
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-black);
+}
+
+.breadcrumb-separator {
+    margin: 0 var(--space-1);
+    color: var(--color-text-faint);
+    font-size: var(--text-xs);
+    user-select: none;
+}
+
+/* First crumb (drive root) — icon sits inline with the drive name. The home
+   icon plays the role of the standalone "home" button in earlier designs;
+   here it visually fuses with the root crumb so the chain reads
+   "🏠 Personal > Documents" instead of "🏠 > Personal > Documents". */
+.breadcrumb-home {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    border-radius: var(--radius-sm);
+}
+
+.breadcrumb-home i {
+    font-size: var(--text-xs);
+}
+
+.breadcrumb-home.breadcrumb-link:hover {
+    background: var(--color-accent-ring);
+}
