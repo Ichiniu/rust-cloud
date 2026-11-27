@@ -6,7 +6,7 @@
 # builder. Declared in the global scope because FROM (unlike COPY --from) can
 # expand a build arg in a stage reference.
 ARG BUILDER=builder
-ARG BIN_DIR=/app/target/release
+ARG BIN_DIR=/app/target/ci
 
 # ─── Stage 1: Shared build base (avoids duplicate apk install) ────────────────
 FROM rust:1.96-alpine3.24 AS base
@@ -44,8 +44,8 @@ COPY build.rs ./
 RUN mkdir -p src/bin && \
     echo 'fn main() { println!("Dummy build for caching dependencies"); }' > src/main.rs && \
     echo 'fn main() {}' > src/bin/opaque-hurl-helper.rs && \
-    cargo build --release --bin oxicloud && \
-    rm -rf src static-dist target/release/deps/oxicloud* target/release/build/oxicloud-*
+    cargo build --profile ci --bin oxicloud && \
+    rm -rf src static-dist target/ci/deps/oxicloud* target/ci/build/oxicloud-*
 
 # ─── Stage 3: Build the application ──────────────────────────────────────────
 FROM base AS builder
@@ -94,7 +94,7 @@ RUN DATABASE_URL="${DATABASE_URL}" \
     GITHUB_REF_NAME="${GITHUB_REF_NAME}" \
     GITHUB_HEAD_REF="${GITHUB_HEAD_REF}" \
     OXICLOUD_VERSION="${OXICLOUD_VERSION}" \
-    cargo build --release --bin oxicloud
+    cargo build --profile ci --bin oxicloud
 # The SPA is built by the Vite frontend stage; bring it in for the runtime copy
 # below (build.rs has no asset pipeline — it only injects git metadata).
 COPY --from=frontend /static-dist ./static-dist
@@ -232,8 +232,8 @@ EXPOSE 8086
 
 # Liveness probe — verifies the HTTP server is up (no DB check, fast).
 # Docker / Compose / Swarm will mark the container unhealthy after 3 failures.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- http://localhost:8086/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8086/health || exit 1
 
 # Entrypoint fixes volume permissions then drops to oxicloud user.
 # The container starts as root so it can chown mounted volumes,
