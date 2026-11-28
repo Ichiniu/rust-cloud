@@ -588,18 +588,24 @@
 	// small uploads queue until the watchdog cancelled them ("stuck at N%").
 	const UPLOAD_CONCURRENCY = 2;
 
-	/** Outer backstop deadline (ms). Scales with file size: 4 minutes base + 10 minutes
-	 *  per GB (so large files like 72 GB have ample time to upload rather than being cut off). */
+	/** Outer inactivity deadline (ms). Resets on every progress tick or
+	 *  network-wait status heartbeat so a 72 GB upload or an extended offline
+	 *  pause never hits a premature timeout while the lane is still alive. */
 	function fileBackstopMs(sizeBytes: number): number {
 		const sizeGB = sizeBytes / (1024 * 1024 * 1024);
 		return 4 * 60_000 + Math.ceil(sizeGB) * 10 * 60_000;
 	}
 
-	/** Reject after `ms` if `p` hasn't settled. */
-	function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+	/** Reject after `ms` of inactivity unless `touch()` resets the timer. */
+	function withTimeout<T>(fn: (touch: () => void) => Promise<T>, ms: number): Promise<T> {
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error('upload timed out')), ms);
-			p.then(
+			let timer: ReturnType<typeof setTimeout>;
+			const arm = () => {
+				clearTimeout(timer);
+				timer = setTimeout(() => reject(new Error('upload timed out')), ms);
+			};
+			arm();
+			fn(arm).then(
 				(v) => {
 					clearTimeout(timer);
 					resolve(v);
@@ -609,6 +615,37 @@
 					reject(e);
 				}
 			);
+		});
+	}
+
+	/** If the browser is currently offline, wait for `online` (or `signal.abort`) before retrying. */
+	function waitWhileOffline(signal?: AbortSignal): Promise<void> {
+		if (
+			typeof window === 'undefined' ||
+			typeof navigator === 'undefined' ||
+			navigator.onLine !== false
+		) {
+			return Promise.resolve();
+		}
+		return new Promise((resolve) => {
+			if (signal?.aborted) {
+				resolve();
+				return;
+			}
+			const cleanup = () => {
+				window.removeEventListener('online', onOnline);
+				signal?.removeEventListener('abort', onAbort);
+			};
+			const onOnline = () => {
+				cleanup();
+				setTimeout(resolve, 500);
+			};
+			const onAbort = () => {
+				cleanup();
+				resolve();
+			};
+			window.addEventListener('online', onOnline, { once: true });
+			signal?.addEventListener('abort', onAbort, { once: true });
 		});
 	}
 
@@ -627,12 +664,13 @@
 		file: File,
 		report: (frac: number) => void,
 		ownedHash: string | null,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		onStatus?: (state: 'uploading' | 'waiting_network') => void
 	): Promise<number> {
 		if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
 		const dedup =
 			(ownedHash && folderId ? await instantUploadOwned(folderId, file, ownedHash) : null) ??
-			(await tryDeltaUpload(file, folderId, (pct) => report(pct / 100), signal));
+			(await tryDeltaUpload(file, folderId, (pct) => report(pct / 100), signal, onStatus));
 		if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
 		if (dedup) {
 			if (!dedup.ok) throwFromDedupAnswer(dedup, '/api/files/by-hash');
@@ -655,20 +693,53 @@
 		file: File,
 		report: (frac: number) => void,
 		ownedHash: string | null,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		onStatus?: (state: 'uploading' | 'waiting_network') => void
 	): Promise<number> {
 		const deadline = fileBackstopMs(file.size);
 		try {
 			return await withTimeout(
-				uploadOneFile(folderId, file, report, ownedHash, signal),
+				(touch) =>
+					uploadOneFile(
+						folderId,
+						file,
+						(f) => {
+							touch();
+							report(f);
+						},
+						ownedHash,
+						signal,
+						(state) => {
+							touch();
+							onStatus?.(state);
+						}
+					),
 				deadline
 			);
 		} catch (e) {
 			if (signal?.aborted) throw e;
 			if ((e as { isQuota?: boolean } | null)?.isQuota) throw e;
+			onStatus?.('waiting_network');
+			await waitWhileOffline(signal);
+			if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
+			onStatus?.('uploading');
 			report(0); // reset this file's progress for the second attempt
 			return await withTimeout(
-				uploadOneFile(folderId, file, report, ownedHash, signal),
+				(touch) =>
+					uploadOneFile(
+						folderId,
+						file,
+						(f) => {
+							touch();
+							report(f);
+						},
+						ownedHash,
+						signal,
+						(state) => {
+							touch();
+							onStatus?.(state);
+						}
+					),
 				deadline
 			);
 		}
@@ -754,13 +825,19 @@
 		let firstError: unknown = undefined;
 		let completed = 0;
 		let next = 0;
+		let waitingNetworkCount = 0;
 
 		const refresh = () => {
-			ui.updateProgress(
-				nid,
-				Math.round((progressSum / total) * 100),
-				label(Math.round(progressSum))
-			);
+			const pct = Math.round((progressSum / total) * 100);
+			const text =
+				waitingNetworkCount > 0
+					? t(
+							'files.upload_waiting_network',
+							{ progress: pct },
+							`Waiting for connection (${pct}%)…`
+						)
+					: label(Math.round(progressSum));
+			ui.updateProgress(nid, pct, text);
 		};
 
 		const worker = async () => {
@@ -768,6 +845,15 @@
 				if (signal.aborted) return;
 				const i = next++;
 				const { file, folderId } = items[i];
+				let isWaiting = false;
+				const onStatus = (state: 'uploading' | 'waiting_network') => {
+					const nextWaiting = state === 'waiting_network';
+					if (nextWaiting !== isWaiting) {
+						isWaiting = nextWaiting;
+						waitingNetworkCount += nextWaiting ? 1 : -1;
+						refresh();
+					}
+				};
 				const report = (f: number) => {
 					if (!Number.isNaN(f)) {
 						const updated = Math.min(1, f);
@@ -782,7 +868,8 @@
 						file,
 						report,
 						owned.get(file) ?? null,
-						signal
+						signal,
+						onStatus
 					);
 					completed++;
 				} catch (e) {
@@ -798,6 +885,10 @@
 					// work so we don't fire hundreds of doomed uploads.
 					if ((e as { isQuota?: boolean } | null)?.isQuota) next = total;
 				} finally {
+					if (isWaiting) {
+						isWaiting = false;
+						waitingNetworkCount = Math.max(0, waitingNetworkCount - 1);
+					}
 					if (!signal.aborted) {
 						progressSum += 1 - frac[i];
 						frac[i] = 1;

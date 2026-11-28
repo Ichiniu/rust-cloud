@@ -9,7 +9,7 @@
  */
 import { base } from '$app/paths';
 import log from 'loglevel';
-import { ApiError } from '$lib/api/client';
+import { ApiError, apiFetch } from '$lib/api/client';
 import { getCsrfToken } from '$lib/api/csrf';
 import { createFileByHash, dedupCheckBatch } from '$lib/api/endpoints/files';
 import { blake3HexOfFile } from '$lib/vendor/hashWasm';
@@ -105,7 +105,14 @@ interface LogMsg {
 interface HeartbeatMsg {
 	type: 'heartbeat';
 }
-type WorkerMsg = ProgressMsg | FallbackMsg | DoneMsg | LogMsg | HeartbeatMsg;
+interface StatusMsg {
+	type: 'status';
+	state: 'uploading' | 'waiting_network';
+}
+interface RefreshAuthMsg {
+	type: 'refresh-auth';
+}
+type WorkerMsg = ProgressMsg | FallbackMsg | DoneMsg | LogMsg | HeartbeatMsg | StatusMsg | RefreshAuthMsg;
 
 /**
  * Try to upload `file` through the delta protocol. Resolves `null` whenever
@@ -116,7 +123,8 @@ export function tryDeltaUpload(
 	file: File,
 	folderId: string | null | undefined,
 	onProgress?: (pct: number) => void,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	onStatus?: (state: 'uploading' | 'waiting_network') => void
 ): Promise<DeltaUploadAnswer | null> {
 	const id = newUploadId();
 	if (
@@ -158,7 +166,9 @@ export function tryDeltaUpload(
 		const sizeGB = file.size / (1024 * 1024 * 1024);
 		const timeoutMs = DELTA_TIMEOUT_BASE_MS + Math.ceil(sizeGB) * DELTA_TIMEOUT_PER_GB_MS;
 		let savedBytes = 0;
+		let waitingForNetwork = false;
 
+		let timer: ReturnType<typeof setTimeout>;
 		let stallTimer: ReturnType<typeof setTimeout>;
 		// Page Visibility listener — pause the stall watchdog while the
 		// tab is hidden. Background tabs get main-thread timer throttling
@@ -184,13 +194,17 @@ export function tryDeltaUpload(
 			worker.terminate();
 			resolve(answer);
 		};
-		const timer = setTimeout(() => {
-			uploadLog.error(
-				`[${id}] delta timeout after ${Math.round(timeoutMs / 1000)}s — falling back to direct upload`,
-				{ file: file.name, size: file.size }
-			);
-			settle(null);
-		}, timeoutMs);
+		const armTimeout = () => {
+			clearTimeout(timer);
+			timer = setTimeout(() => {
+				uploadLog.error(
+					`[${id}] delta timeout after ${Math.round(timeoutMs / 1000)}s — falling back to direct upload`,
+					{ file: file.name, size: file.size }
+				);
+				settle(null);
+			}, timeoutMs);
+		};
+		armTimeout();
 
 		// Liveness watchdog: a healthy worker posts progress sub-second while it
 		// hashes and uploads. If it goes SILENT this long it is wedged (WASM init
@@ -238,7 +252,37 @@ export function tryDeltaUpload(
 			armStall(); // worker is alive — reset the liveness watchdog
 			const msg = event.data;
 			if (msg.type === 'heartbeat') {
-				// armStall() above already served its purpose — no other work.
+				if (waitingForNetwork) armTimeout();
+				return;
+			}
+			if (msg.type === 'status') {
+				waitingForNetwork = msg.state === 'waiting_network';
+				armTimeout();
+				onStatus?.(msg.state);
+				return;
+			}
+			if (msg.type === 'refresh-auth') {
+				armTimeout();
+				void (async () => {
+					try {
+						const res = await apiFetch('/api/auth/me', {
+							method: 'GET',
+							credentials: 'same-origin'
+						});
+						worker.postMessage({
+							type: 'auth-refreshed',
+							ok: res.ok,
+							csrfToken: getCsrfToken() || ''
+						});
+					} catch {
+						worker.postMessage({
+							type: 'auth-refreshed',
+							ok: false,
+							networkError: true,
+							csrfToken: getCsrfToken() || ''
+						});
+					}
+				})();
 				return;
 			}
 			if (msg.type === 'log') {
@@ -255,6 +299,7 @@ export function tryDeltaUpload(
 			}
 			if (msg.type === 'progress') {
 				savedBytes = msg.reusedBytes;
+				armTimeout();
 				if (onProgress && msg.totalBytes > 0) {
 					const pct = Math.min(
 						99,

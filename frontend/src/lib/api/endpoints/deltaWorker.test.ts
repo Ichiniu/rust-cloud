@@ -9,6 +9,7 @@ const workerSource = readFileSync('static/workers/deltaWorker.js', 'utf8');
 interface WorkerMessage {
 	type: string;
 	status?: number;
+	state?: string;
 	reason?: string;
 	uploadedBytes?: number;
 }
@@ -20,6 +21,8 @@ interface Scenario {
 	recovery?: string[];
 	putStatus?: number;
 	repeatConflict?: boolean;
+	failFirstPutWithNetwork?: boolean;
+	failFirstPutWith401?: boolean;
 }
 
 /** Run the shipped worker, substituting only WASM loading and the network.
@@ -30,7 +33,9 @@ async function runWorker({
 	initialMissing = false,
 	recovery,
 	putStatus = 200,
-	repeatConflict = false
+	repeatConflict = false,
+	failFirstPutWithNetwork = false,
+	failFirstPutWith401 = false
 }: Scenario = {}) {
 	const chunks = sizes.map((size, i) => [`hash-${i}`, size] as const);
 	const contents = sizes.map((size, i) => new Uint8Array(size).fill(i + 1));
@@ -39,14 +44,30 @@ async function runWorker({
 	const puts: { url: string; frames: number[][]; bytes: number; headers: HeadersInit }[] = [];
 	const requests: string[] = [];
 	let commits = 0;
+	let putAttempts = 0;
 	const scope: {
 		location: { pathname: string };
 		postMessage: (message: WorkerMessage) => void;
 		onmessage?: (event: { data: unknown }) => Promise<void>;
 	} = {
 		location: { pathname: '/cloud/workers/deltaWorker.js' },
-		postMessage: (message) => messages.push(message)
+		postMessage: (message) => {
+			messages.push(message);
+			if (message.type === 'refresh-auth') {
+				queueMicrotask(() => {
+					void scope.onmessage?.({
+						data: { type: 'auth-refreshed', ok: true, csrfToken: 'fresh-csrf' }
+					});
+				});
+			}
+		}
 	};
+
+	// Fast timer shim when exercising retry backoff so tests stay sub-millisecond.
+	const testSetTimeout =
+		failFirstPutWithNetwork || failFirstPutWith401
+			? (fn: () => void) => setTimeout(fn, 1)
+			: setTimeout;
 
 	// Node's VM does not resolve the browser's absolute WASM import. Replace
 	// that one expression, retaining the real loadWasm() initialization path.
@@ -56,6 +77,8 @@ async function runWorker({
 		self: scope,
 		setInterval,
 		clearInterval,
+		setTimeout: testSetTimeout,
+		clearTimeout,
 		loadTestWasm: async (url: string) => {
 			expect(url).toBe('/cloud/vendors/hash-wasm/oxicloud_hash_wasm.js');
 			return {
@@ -77,6 +100,16 @@ async function runWorker({
 				return Response.json({ missing: initialMissing ? chunks.map(([h]) => h) : [] });
 			}
 			if (url.endsWith('/chunks')) {
+				putAttempts++;
+				if (failFirstPutWithNetwork && putAttempts === 1) {
+					throw new TypeError('Failed to fetch');
+				}
+				if (failFirstPutWithNetwork && putAttempts === 2) {
+					return new Response(null, { status: 503 });
+				}
+				if (failFirstPutWith401 && putAttempts === 1) {
+					return new Response(null, { status: 401 });
+				}
 				const wire = init.body as Uint8Array;
 				const view = new DataView(wire.buffer, wire.byteOffset, wire.byteLength);
 				const frames: number[][] = [];
@@ -187,5 +220,26 @@ describe('delta worker request bounds', () => {
 			limit: Infinity
 		});
 		expect(puts.map((p) => p.bytes)).toEqual([4 * 1024 * 1024 + 4, 4 * 1024 * 1024 + 4]);
+	});
+
+	it('pauses on network drop / 503 and resumes without restarting from 0%', async () => {
+		const { puts, messages } = await runWorker({
+			initialMissing: true,
+			failFirstPutWithNetwork: true
+		});
+		const statuses = messages.filter((m) => m.type === 'status').map((m) => m.state);
+		expect(statuses).toEqual(['waiting_network', 'uploading']);
+		expect(puts).toHaveLength(3);
+		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
+	});
+
+	it('refreshes expired auth on 401 and retries with updated CSRF token', async () => {
+		const { puts, messages } = await runWorker({
+			initialMissing: true,
+			failFirstPutWith401: true
+		});
+		expect(messages.some((m) => m.type === 'refresh-auth')).toBe(true);
+		expect(new Headers(puts[0].headers).get('X-CSRF-Token')).toBe('fresh-csrf');
+		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 });

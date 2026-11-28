@@ -52,11 +52,18 @@ const UPLOAD_CONCURRENCY = 1;
 /** Re-commit attempts when the server answers 409 still_missing. */
 const COMMIT_RETRIES = 2;
 
+/** Maximum time (ms) a single request waits for network recovery before giving up (12 hours). */
+const MAX_NETWORK_WAIT_MS = 12 * 60 * 60 * 1000;
+/** HTTP status codes worth retrying after a pause (timeouts, rate-limits, gateway blips). */
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 504, 520, 521, 522, 523, 524]);
+
 /**
  * Typed view of the dedicated-worker global scope (jsconfig targets the
  * DOM lib, where `self` is a Window — cast to what this worker uses).
  * @type {{ onmessage: ((event: MessageEvent) => void) | null,
- *          postMessage: (message: unknown) => void }}
+ *          postMessage: (message: unknown) => void,
+ *          addEventListener?: (type: string, listener: () => void, options?: { once?: boolean }) => void,
+ *          removeEventListener?: (type: string, listener: () => void) => void }}
  */
 const workerScope = /** @type {any} */ (self);
 
@@ -72,8 +79,25 @@ async function loadWasm() {
     return mod;
 }
 
+/** @type {((msg: { ok?: boolean, csrfToken?: string, networkError?: boolean }) => void) | null} */
+let pendingAuthRefreshResolve = null;
+let workerStarted = false;
+
 workerScope.onmessage = async (event) => {
-    const { file, folderId, name, csrfToken, uploadBatchBytes } = /** @type {{ file: File, folderId: string, name: string, csrfToken: string, uploadBatchBytes?: number }} */ (event.data);
+    const data = /** @type {any} */ (event.data);
+    if (data && data.type === 'auth-refreshed') {
+        if (pendingAuthRefreshResolve) {
+            const resolve = pendingAuthRefreshResolve;
+            pendingAuthRefreshResolve = null;
+            resolve(data);
+        }
+        return;
+    }
+    if (workerStarted) return;
+    workerStarted = true;
+
+    const { file, folderId, name, csrfToken, uploadBatchBytes } = /** @type {{ file: File, folderId: string, name: string, csrfToken: string, uploadBatchBytes?: number }} */ (data);
+    let currentCsrfToken = csrfToken || '';
     // Per-upload override sourced from `window.oxi.UPLOAD_BATCH_BYTES`
     // in the main thread. Falls back to the module default (8 MiB).
     const uploadBatchBytesEff =
@@ -98,7 +122,8 @@ workerScope.onmessage = async (event) => {
      * Wrap a long-running fetch so the main-thread stall watchdog stays
      * fresh while the worker is legitimately awaiting the network. The
      * watchdog resets on every worker → main-thread message; heartbeats
-     * every 5 s keep it from firing during a slow commit or chunk PUT.
+     * every 5 s keep it from firing during a slow commit, chunk PUT, or
+     * while waiting for a dropped connection to recover.
      * Cleanup in `finally` runs regardless of resolve / reject.
      *
      * @template T
@@ -120,11 +145,158 @@ workerScope.onmessage = async (event) => {
         workerScope.postMessage({ type: 'fallback', reason });
     };
 
+    /**
+     * Pause until either the browser signals `online` or the backoff delay elapses.
+     * @param {number} attempt
+     */
+    const waitForNetworkRecovery = (attempt) => {
+        const delayMs = Math.min(15_000, 2_000 * (2 ** Math.min(attempt, 3)));
+        return new Promise((resolve) => {
+            let settled = false;
+            /** @type {ReturnType<typeof setTimeout>} */
+            let timer;
+            const done = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (typeof workerScope.removeEventListener === 'function') {
+                    workerScope.removeEventListener('online', onOnline);
+                }
+                resolve(undefined);
+            };
+            const onOnline = () => {
+                // Short settle delay so OS routing/DNS finishes coming up.
+                clearTimeout(timer);
+                timer = setTimeout(done, 500);
+            };
+            timer = setTimeout(done, delayMs);
+            if (
+                typeof navigator !== 'undefined' &&
+                navigator.onLine === false &&
+                typeof workerScope.addEventListener === 'function'
+            ) {
+                workerScope.addEventListener('online', onOnline, { once: true });
+            }
+        });
+    };
+
+    /** @type {Promise<{ ok?: boolean, csrfToken?: string, networkError?: boolean }> | null} */
+    let authRefreshInFlight = null;
+
+    /** Ask the main thread to refresh the session (401 during multi-hour uploads). */
+    const requestAuthRefresh = () => {
+        if (authRefreshInFlight) return authRefreshInFlight;
+        authRefreshInFlight = new Promise((resolve) => {
+            const timeout = setTimeout(() => {
+                pendingAuthRefreshResolve = null;
+                resolve({ ok: false });
+            }, 30_000);
+            pendingAuthRefreshResolve = (msg) => {
+                clearTimeout(timeout);
+                if (msg && msg.ok && typeof msg.csrfToken === 'string') {
+                    currentCsrfToken = msg.csrfToken;
+                }
+                resolve(msg || { ok: false });
+            };
+            workerScope.postMessage({ type: 'refresh-auth' });
+        }).finally(() => {
+            authRefreshInFlight = null;
+        });
+        return authRefreshInFlight;
+    };
+
+    /**
+     * Execute a fetch that pauses and waits for network recovery on disconnects
+     * or transient gateway blips, and auto-refreshes expired sessions on 401.
+     *
+     * @param {() => { url: string, init: RequestInit }} buildRequest
+     * @param {string} description
+     * @returns {Promise<Response>}
+     */
+    const resilientFetch = (buildRequest, description) =>
+        withHeartbeat(async () => {
+            const firstFailureAt = Date.now();
+            let waiting = false;
+            let authRetried = false;
+            for (let attempt = 0; ; attempt++) {
+                const { url, init } = buildRequest();
+                /** @type {Response} */
+                let response;
+                try {
+                    // eslint-disable-next-line no-await-in-loop -- intentional retry/wait loop
+                    response = await fetch(url, init);
+                } catch (err) {
+                    if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) {
+                        if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
+                        throw err;
+                    }
+                    if (!waiting) {
+                        waiting = true;
+                        workerScope.postMessage({ type: 'status', state: 'waiting_network' });
+                        log('warn', `connection lost during ${description} — waiting for network to return`, {
+                            error: err instanceof Error ? err.message : String(err)
+                        });
+                    }
+                    // eslint-disable-next-line no-await-in-loop -- backoff while offline
+                    await waitForNetworkRecovery(attempt);
+                    continue;
+                }
+
+                if (response.status === 401 && !authRetried) {
+                    authRetried = true;
+                    // eslint-disable-next-line no-await-in-loop -- refresh once on 401
+                    const refreshed = await requestAuthRefresh();
+                    if (refreshed.ok) {
+                        log('info', `session refreshed during ${description} — resuming upload`);
+                        continue;
+                    }
+                    if (refreshed.networkError && Date.now() - firstFailureAt < MAX_NETWORK_WAIT_MS) {
+                        authRetried = false;
+                        if (!waiting) {
+                            waiting = true;
+                            workerScope.postMessage({ type: 'status', state: 'waiting_network' });
+                            log('warn', `connection lost refreshing session during ${description} — waiting for network`);
+                        }
+                        // eslint-disable-next-line no-await-in-loop -- wait for network before retry
+                        await waitForNetworkRecovery(attempt);
+                        continue;
+                    }
+                    if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
+                    return response;
+                }
+
+                if (TRANSIENT_HTTP_STATUSES.has(response.status)) {
+                    if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) {
+                        if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
+                        return response;
+                    }
+                    if (!waiting) {
+                        waiting = true;
+                        workerScope.postMessage({ type: 'status', state: 'waiting_network' });
+                        log('warn', `transient HTTP ${response.status} during ${description} — waiting to retry`);
+                    }
+                    // eslint-disable-next-line no-await-in-loop -- backoff on transient HTTP status
+                    await waitForNetworkRecovery(attempt);
+                    continue;
+                }
+
+                if (waiting) {
+                    workerScope.postMessage({ type: 'status', state: 'uploading' });
+                    log('info', `connection restored during ${description} — resuming upload`);
+                }
+                return response;
+            }
+        });
+
     log('info', `worker start`, { file: name, size: file.size });
 
-    /** @type {Record<string, string>} */
-    const mutHeaders = { 'Content-Type': 'application/json' };
-    if (csrfToken) mutHeaders['X-CSRF-Token'] = csrfToken;
+    /** @returns {Record<string, string>} */
+    const buildMutHeaders = () => {
+        /** @type {Record<string, string>} */
+        const headers = { 'Content-Type': 'application/json' };
+        if (currentCsrfToken) headers['X-CSRF-Token'] = currentCsrfToken;
+        return headers;
+    };
 
     let wasm;
     try {
@@ -220,15 +392,19 @@ workerScope.onmessage = async (event) => {
     const putBatch = async (/** @type {WorkerChunk[]} */ batch) => {
         const wire = await encodeFrames(batch);
         log('debug', `chunk PUT: ${batch.length} chunks, ${wire.length} bytes`);
-        const response = await withHeartbeat(() =>
-            fetch(`${BASE}/api/files/delta/chunks`, {
-                method: 'PUT',
-                headers: {
-                    'Content-Type': 'application/octet-stream',
-                    ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {})
-                },
-                body: wire
-            })
+        const response = await resilientFetch(
+            () => ({
+                url: `${BASE}/api/files/delta/chunks`,
+                init: {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/octet-stream',
+                        ...(currentCsrfToken ? { 'X-CSRF-Token': currentCsrfToken } : {})
+                    },
+                    body: wire
+                }
+            }),
+            'chunk PUT'
         );
         if (response.ok) {
             for (const c of batch) uploadedBytes += c.s;
@@ -294,12 +470,17 @@ workerScope.onmessage = async (event) => {
         const run = negotiateTail.then(async () => {
             if (failed) return;
             try {
-                const response = await withHeartbeat(() =>
-                    fetch(`${BASE}/api/files/delta/negotiate`, {
-                        method: 'POST',
-                        headers: mutHeaders,
-                        body: JSON.stringify({ chunks: fresh.map(({ h, s }) => ({ h, s })) })
-                    })
+                const bodyJson = JSON.stringify({ chunks: fresh.map(({ h, s }) => ({ h, s })) });
+                const response = await resilientFetch(
+                    () => ({
+                        url: `${BASE}/api/files/delta/negotiate`,
+                        init: {
+                            method: 'POST',
+                            headers: buildMutHeaders(),
+                            body: bodyJson
+                        }
+                    }),
+                    'negotiate'
                 );
                 if (!response.ok) {
                     failed = failed || `negotiate failed (HTTP ${response.status})`;
@@ -408,14 +589,19 @@ workerScope.onmessage = async (event) => {
             // undefined keys, so the field simply does not appear.
             source_modified_at: file.lastModified || undefined
         };
+        const commitJson = JSON.stringify(commitBody);
         for (let attempt = 0; ; attempt++) {
             // eslint-disable-next-line no-await-in-loop -- retry loop
-            const response = await withHeartbeat(() =>
-                fetch(`${BASE}/api/files/delta/commit`, {
-                    method: 'POST',
-                    headers: mutHeaders,
-                    body: JSON.stringify(commitBody)
-                })
+            const response = await resilientFetch(
+                () => ({
+                    url: `${BASE}/api/files/delta/commit`,
+                    init: {
+                        method: 'POST',
+                        headers: buildMutHeaders(),
+                        body: commitJson
+                    }
+                }),
+                'commit'
             );
             /** @type {any} */
             let body = null;

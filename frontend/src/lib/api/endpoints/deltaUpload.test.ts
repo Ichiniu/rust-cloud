@@ -149,6 +149,17 @@ describe('tryDeltaUpload (delta worker)', () => {
 		lastWorker!.onerror?.();
 		expect(await p).toBeNull();
 	});
+
+	it('forwards waiting_network and uploading status messages to onStatus', async () => {
+		const onStatus = vi.fn();
+		const p = tryDeltaUpload(bigFile(), 'folder', undefined, undefined, onStatus);
+		await Promise.resolve();
+		lastWorker!.emit({ type: 'status', state: 'waiting_network' });
+		lastWorker!.emit({ type: 'status', state: 'uploading' });
+		lastWorker!.emit({ type: 'done', status: 201, body: {} });
+		await p;
+		expect(onStatus.mock.calls.map((c) => c[0])).toEqual(['waiting_network', 'uploading']);
+	});
 });
 
 const fakeFile = (size: number, name = 'x.bin') => ({ size, name }) as unknown as File;
