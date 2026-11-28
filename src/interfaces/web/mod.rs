@@ -373,10 +373,22 @@ fn web_routes_filesystem(
         .precompressed_br()
         .precompressed_gzip();
 
-    let mut router = Router::new().nest_service(
-        "/_app/immutable",
-        get_service(app_immutable).layer(axum::middleware::map_response(immutable_cache_headers)),
-    );
+    // Unhashed worker scripts must always revalidate so CSP / worker changes
+    // take effect immediately rather than sitting in browser or CDN cache for hours.
+    let workers_dir = ServeDir::new(static_path.join("workers"))
+        .precompressed_br()
+        .precompressed_gzip();
+
+    let mut router = Router::new()
+        .nest_service(
+            "/_app/immutable",
+            get_service(app_immutable)
+                .layer(axum::middleware::map_response(immutable_cache_headers)),
+        )
+        .nest_service(
+            "/workers",
+            get_service(workers_dir).layer(axum::middleware::map_response(no_cache_headers)),
+        );
     if let Some(shell) = shell {
         router = router.route_service("/index.html", shell_service(shell));
     }
@@ -437,6 +449,14 @@ async fn immutable_cache_headers(mut res: Response) -> Response {
     };
     res.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(value));
+    res
+}
+
+async fn no_cache_headers(mut res: Response) -> Response {
+    res.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, must-revalidate"),
+    );
     res
 }
 
@@ -783,6 +803,22 @@ mod tests {
         assert_eq!(
             header(immutable_cache_headers(preset).await).as_deref(),
             Some("no-cache, no-store"),
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_scripts_require_revalidation() {
+        let res = Response::builder()
+            .status(axum::http::StatusCode::OK)
+            .body(axum::body::Body::empty())
+            .expect("valid response");
+        assert_eq!(
+            no_cache_headers(res)
+                .await
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache, must-revalidate"),
         );
     }
 

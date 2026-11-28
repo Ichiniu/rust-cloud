@@ -38,7 +38,8 @@ function newUploadId(): string {
  *  running at once can't exhaust the browser's ~6-per-host budget. */
 export const DELTA_UPLOAD_MIN_SIZE = 8 * 1024 * 1024;
 
-const DELTA_WORKER_URL = `${base}/workers/deltaWorker.js`;
+const WORKER_CACHE_BUSTER = '20261128';
+const DELTA_WORKER_URL = `${base}/workers/deltaWorker.js?v=${WORKER_CACHE_BUSTER}`;
 const DELTA_TIMEOUT_BASE_MS = 120_000;
 const DELTA_TIMEOUT_PER_GB_MS = 600_000;
 
@@ -473,7 +474,7 @@ export async function instantUploadOwned(
 	return null;
 }
 
-const HASH_WORKER_URL = `${base}/workers/hashWorker.js`;
+const HASH_WORKER_URL = `${base}/workers/hashWorker.js?v=${WORKER_CACHE_BUSTER}`;
 /** Parallel hashing lanes — enough to saturate small-file hashing without
  *  starving the upload workers of cores. */
 const HASH_POOL_SIZE = Math.min(4, Math.max(1, (navigator.hardwareConcurrency ?? 2) - 1));
