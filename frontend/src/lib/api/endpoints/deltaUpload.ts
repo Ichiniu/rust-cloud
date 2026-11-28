@@ -125,7 +125,8 @@ export function tryDeltaUpload(
 	folderId: string | null | undefined,
 	onProgress?: (pct: number) => void,
 	signal?: AbortSignal,
-	onStatus?: (state: 'uploading' | 'waiting_network') => void
+	onStatus?: (state: 'uploading' | 'waiting_network') => void,
+	onBytes?: (uploadedBytes: number, reusedBytes: number) => void
 ): Promise<DeltaUploadAnswer | null> {
 	const id = newUploadId();
 	if (
@@ -301,6 +302,7 @@ export function tryDeltaUpload(
 			if (msg.type === 'progress') {
 				savedBytes = msg.reusedBytes;
 				armTimeout();
+				onBytes?.(msg.uploadedBytes, msg.reusedBytes);
 				if (onProgress && msg.totalBytes > 0) {
 					const pct = Math.min(
 						99,

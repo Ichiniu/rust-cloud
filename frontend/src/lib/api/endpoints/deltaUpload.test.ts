@@ -152,13 +152,16 @@ describe('tryDeltaUpload (delta worker)', () => {
 
 	it('forwards waiting_network and uploading status messages to onStatus', async () => {
 		const onStatus = vi.fn();
-		const p = tryDeltaUpload(bigFile(), 'folder', undefined, undefined, onStatus);
+		const onBytes = vi.fn();
+		const p = tryDeltaUpload(bigFile(), 'folder', undefined, undefined, onStatus, onBytes);
 		await Promise.resolve();
+		lastWorker!.emit({ type: 'progress', reusedBytes: 128, uploadedBytes: 256, totalBytes: 1000 });
 		lastWorker!.emit({ type: 'status', state: 'waiting_network' });
 		lastWorker!.emit({ type: 'status', state: 'uploading' });
 		lastWorker!.emit({ type: 'done', status: 201, body: {} });
 		await p;
 		expect(onStatus.mock.calls.map((c) => c[0])).toEqual(['waiting_network', 'uploading']);
+		expect(onBytes).toHaveBeenCalledWith(256, 128);
 	});
 });
 

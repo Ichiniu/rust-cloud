@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes } from './format';
+import { formatBytes, formatDuration } from './format';
 
 describe('formatBytes', () => {
 	it('formats zero', () => {
@@ -19,5 +19,16 @@ describe('formatBytes', () => {
 	it('handles invalid input', () => {
 		expect(formatBytes(-1)).toBe('—');
 		expect(formatBytes(NaN)).toBe('—');
+	});
+});
+
+describe('formatDuration', () => {
+	it('formats seconds, minutes, and hours compactly', () => {
+		expect(formatDuration(0)).toBe('—');
+		expect(formatDuration(42)).toBe('42s');
+		expect(formatDuration(120)).toBe('2m');
+		expect(formatDuration(312)).toBe('5m 12s');
+		expect(formatDuration(8100)).toBe('2h 15m');
+		expect(formatDuration(7200)).toBe('2h');
 	});
 });

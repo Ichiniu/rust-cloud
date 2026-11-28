@@ -27,6 +27,7 @@
 	} from '$lib/api/endpoints/files';
 	import { folderZipUrl } from '$lib/api/endpoints/folders';
 	import { downloadUrlPayload } from '$lib/utils/downloadUrl';
+	import { UploadSpeedTracker } from '$lib/utils/uploadSpeed';
 	import {
 		instantUploadOwned,
 		resolveOwnedHashes,
@@ -665,18 +666,35 @@
 		report: (frac: number) => void,
 		ownedHash: string | null,
 		signal?: AbortSignal,
-		onStatus?: (state: 'uploading' | 'waiting_network') => void
+		onStatus?: (state: 'uploading' | 'waiting_network') => void,
+		onBytes?: (wireBytes: number, accountedBytes: number) => void
 	): Promise<number> {
 		if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
 		const dedup =
 			(ownedHash && folderId ? await instantUploadOwned(folderId, file, ownedHash) : null) ??
-			(await tryDeltaUpload(file, folderId, (pct) => report(pct / 100), signal, onStatus));
+			(await tryDeltaUpload(
+				file,
+				folderId,
+				(pct) => report(pct / 100),
+				signal,
+				onStatus,
+				onBytes ? (uploaded, reused) => onBytes(uploaded, uploaded + reused) : undefined
+			));
 		if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
 		if (dedup) {
 			if (!dedup.ok) throwFromDedupAnswer(dedup, '/api/files/by-hash');
 			return dedup.savedBytes ?? 0;
 		}
-		await uploadFileWithProgress(folderId, file, report, signal);
+		const reportWithBytes = onBytes
+			? (f: number) => {
+					if (!Number.isNaN(f)) {
+						const bytes = Math.round(Math.min(1, Math.max(0, f)) * file.size);
+						onBytes(bytes, bytes);
+					}
+					report(f);
+				}
+			: report;
+		await uploadFileWithProgress(folderId, file, reportWithBytes, signal);
 		return 0;
 	}
 
@@ -694,11 +712,13 @@
 		report: (frac: number) => void,
 		ownedHash: string | null,
 		signal?: AbortSignal,
-		onStatus?: (state: 'uploading' | 'waiting_network') => void
+		onStatus?: (state: 'uploading' | 'waiting_network') => void,
+		onBytes?: (wireBytes: number, accountedBytes: number) => void,
+		onReset?: () => void
 	): Promise<number> {
 		const deadline = fileBackstopMs(file.size);
-		try {
-			return await withTimeout(
+		const attempt = () =>
+			withTimeout(
 				(touch) =>
 					uploadOneFile(
 						folderId,
@@ -712,10 +732,13 @@
 						(state) => {
 							touch();
 							onStatus?.(state);
-						}
+						},
+						onBytes
 					),
 				deadline
 			);
+		try {
+			return await attempt();
 		} catch (e) {
 			if (signal?.aborted) throw e;
 			if ((e as { isQuota?: boolean } | null)?.isQuota) throw e;
@@ -723,25 +746,9 @@
 			await waitWhileOffline(signal);
 			if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
 			onStatus?.('uploading');
+			onReset?.();
 			report(0); // reset this file's progress for the second attempt
-			return await withTimeout(
-				(touch) =>
-					uploadOneFile(
-						folderId,
-						file,
-						(f) => {
-							touch();
-							report(f);
-						},
-						ownedHash,
-						signal,
-						(state) => {
-							touch();
-							onStatus?.(state);
-						}
-					),
-				deadline
-			);
+			return await attempt();
 		}
 	}
 
@@ -826,17 +833,24 @@
 		let completed = 0;
 		let next = 0;
 		let waitingNetworkCount = 0;
+		const speed = new UploadSpeedTracker(
+			items.reduce((sum, it) => sum + (it.file.size || 0), 0)
+		);
 
 		const refresh = () => {
 			const pct = Math.round((progressSum / total) * 100);
-			const text =
-				waitingNetworkCount > 0
-					? t(
-							'files.upload_waiting_network',
-							{ progress: pct },
-							`Waiting for connection (${pct}%)…`
-						)
-					: label(Math.round(progressSum));
+			let text: string;
+			if (waitingNetworkCount > 0) {
+				text = t(
+					'files.upload_waiting_network',
+					{ progress: pct },
+					`Waiting for connection (${pct}%)…`
+				);
+			} else {
+				const baseLabel = label(Math.round(progressSum));
+				const stats = pct < 100 ? speed.summary() : null;
+				text = stats ? `${baseLabel} • ${stats}` : baseLabel;
+			}
 			ui.updateProgress(nid, pct, text);
 		};
 
@@ -851,11 +865,14 @@
 					if (nextWaiting !== isWaiting) {
 						isWaiting = nextWaiting;
 						waitingNetworkCount += nextWaiting ? 1 : -1;
+						if (waitingNetworkCount > 0) speed.pause();
+						else speed.resume();
 						refresh();
 					}
 				};
 				const report = (f: number) => {
 					if (!Number.isNaN(f)) {
+						if (f === 0) speed.resetFile(i);
 						const updated = Math.min(1, f);
 						progressSum += updated - frac[i];
 						frac[i] = updated;
@@ -869,7 +886,9 @@
 						report,
 						owned.get(file) ?? null,
 						signal,
-						onStatus
+						onStatus,
+						(wire, accounted) => speed.update(i, wire, accounted),
+						() => speed.resetFile(i)
 					);
 					completed++;
 				} catch (e) {
@@ -888,8 +907,10 @@
 					if (isWaiting) {
 						isWaiting = false;
 						waitingNetworkCount = Math.max(0, waitingNetworkCount - 1);
+						if (waitingNetworkCount === 0) speed.resume();
 					}
 					if (!signal.aborted) {
+						speed.completeFile(i, file.size || 0);
 						progressSum += 1 - frac[i];
 						frac[i] = 1;
 						refresh();
