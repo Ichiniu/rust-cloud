@@ -1359,7 +1359,7 @@ impl Default for StorageConfig {
     fn default() -> Self {
         // Architecture-appropriate max upload size to avoid overflow on 32-bit systems
         const MAX_UPLOAD_SIZE: usize = if cfg!(target_pointer_width = "64") {
-            10 * 1024 * 1024 * 1024 // 10 GB on 64-bit
+            200 * 1024 * 1024 * 1024 // 200 GB on 64-bit
         } else {
             1024 * 1024 * 1024 // 1 GB on 32-bit
         };

@@ -588,10 +588,12 @@
 	// small uploads queue until the watchdog cancelled them ("stuck at N%").
 	const UPLOAD_CONCURRENCY = 2;
 
-	/** Outer backstop deadline (ms). The plain-upload path already self-aborts on
-	 *  a stalled connection (see `uploadFileWithProgress`); this only catches a
-	 *  wedged delta worker or by-hash request so a lane can never hang forever. */
-	const FILE_BACKSTOP_MS = 4 * 60_000;
+	/** Outer backstop deadline (ms). Scales with file size: 4 minutes base + 10 minutes
+	 *  per GB (so large files like 72 GB have ample time to upload rather than being cut off). */
+	function fileBackstopMs(sizeBytes: number): number {
+		const sizeGB = sizeBytes / (1024 * 1024 * 1024);
+		return 4 * 60_000 + Math.ceil(sizeGB) * 10 * 60_000;
+	}
 
 	/** Reject after `ms` if `p` hasn't settled. */
 	function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -655,10 +657,11 @@
 		ownedHash: string | null,
 		signal?: AbortSignal
 	): Promise<number> {
+		const deadline = fileBackstopMs(file.size);
 		try {
 			return await withTimeout(
 				uploadOneFile(folderId, file, report, ownedHash, signal),
-				FILE_BACKSTOP_MS
+				deadline
 			);
 		} catch (e) {
 			if (signal?.aborted) throw e;
@@ -666,7 +669,7 @@
 			report(0); // reset this file's progress for the second attempt
 			return await withTimeout(
 				uploadOneFile(folderId, file, report, ownedHash, signal),
-				FILE_BACKSTOP_MS
+				deadline
 			);
 		}
 	}

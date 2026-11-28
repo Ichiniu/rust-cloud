@@ -55,7 +55,7 @@ use axum::response::Response;
 /// origin from the discovery document's `urlsrc`, so nothing here needs
 /// a wildcard. A cross-origin editor belongs in that page's policy.
 const APP_CSP: &str = "default-src 'self'; \
-     script-src 'self'; \
+     script-src 'self' 'wasm-unsafe-eval'; \
      worker-src 'self' blob:; \
      style-src 'self' 'unsafe-inline'; \
      img-src 'self' data: blob: https:; \
@@ -378,6 +378,10 @@ mod tests {
         assert!(
             sources(APP_CSP, "worker-src").contains("blob:"),
             "worker-src must keep blob: — the Places map will not load without it"
+        );
+        assert!(
+            sources(APP_CSP, "script-src").contains("'wasm-unsafe-eval'"),
+            "script-src must keep 'wasm-unsafe-eval' for web worker FastCDC/BLAKE3 WASM"
         );
         // `blob:` is load-bearing: the PDF viewer iframes a same-origin
         // blob (`pdfUrl` in FileViewer.svelte). Drop it and preview

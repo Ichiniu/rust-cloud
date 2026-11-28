@@ -273,7 +273,7 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .layer(DefaultBodyLimit::max({
             // Use architecture-appropriate body limit: 10 GB on 64-bit, 1 GB on 32-bit
             #[cfg(target_pointer_width = "64")]
-            const FILE_BODY_LIMIT: usize = 10 * 1024 * 1024 * 1024;
+            const FILE_BODY_LIMIT: usize = 200 * 1024 * 1024 * 1024;
             #[cfg(target_pointer_width = "32")]
             const FILE_BODY_LIMIT: usize = 1024 * 1024 * 1024;
             FILE_BODY_LIMIT
