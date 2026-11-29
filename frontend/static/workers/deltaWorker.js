@@ -34,9 +34,9 @@ const SLICE_BYTES = 8 * 1024 * 1024;
 const NEGOTIATE_BATCH = 512;
 /** Default maximum size of a PUT body, including chunk-frame headers.
  *  A chunk is indivisible: one frame larger than the limit travels alone.
- *  24 MiB keeps request count low and throughput high while staying well
- *  under Cloudflare's 100 MiB body limit and 100 s timeout. */
-const UPLOAD_BATCH_BYTES_DEFAULT = 24 * 1024 * 1024;
+ *  8 MiB keeps each PUT well under Cloudflare's 100 s timeout even on slow
+ *  HDD servers, while UPLOAD_CONCURRENCY = 3 lanes recover the throughput. */
+const UPLOAD_BATCH_BYTES_DEFAULT = 8 * 1024 * 1024;
 /** Reclaim consumed queue slots periodically. A head cursor makes dequeue O(1);
  *  compaction bounds the backing array when hashing stays ahead of the network. */
 const UPLOAD_QUEUE_COMPACT_AT = 4096;
@@ -46,6 +46,9 @@ const UPLOAD_QUEUE_COMPACT_AT = 4096;
 const UPLOAD_CONCURRENCY = 3;
 /** Re-commit attempts when the server answers 409 still_missing. */
 const COMMIT_RETRIES = 2;
+/** How many times to retry a failed chunk PUT before reporting the file as
+ *  failed (option C: skip file, don't restart the whole session). */
+const CHUNK_PUT_MAX_RETRIES = 5;
 
 /** Maximum time (ms) a single request waits for network recovery before giving up (12 hours). */
 const MAX_NETWORK_WAIT_MS = 12 * 60 * 60 * 1000;
@@ -449,17 +452,44 @@ workerScope.onmessage = async (event) => {
                 });
                 continue;
             }
-            try {
-                // eslint-disable-next-line no-await-in-loop -- bounded by pool size
-                const response = await putBatch(batch);
-                if (!response.ok) {
-                    failed = `chunk PUT failed (HTTP ${response.status})`;
-                    log('error', failed);
-                    signalUploaders();
-                    return;
+            // Retry this batch up to CHUNK_PUT_MAX_RETRIES times before
+            // giving up — option C: report the file failed, skip it, but
+            // do NOT restart the whole upload session from 0%.
+            let putOk = false;
+            for (let putAttempt = 0; putAttempt <= CHUNK_PUT_MAX_RETRIES && !failed; putAttempt++) {
+                try {
+                    if (putAttempt > 0) {
+                        const backoffMs = Math.min(16_000, 2_000 * (2 ** Math.min(putAttempt - 1, 3)));
+                        log('warn', `chunk PUT retry ${putAttempt}/${CHUNK_PUT_MAX_RETRIES} — waiting ${Math.round(backoffMs / 1000)}s`);
+                        // eslint-disable-next-line no-await-in-loop -- backoff before retry
+                        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+                    }
+                    // eslint-disable-next-line no-await-in-loop -- bounded by pool size
+                    const response = await putBatch(batch);
+                    if (response.ok) {
+                        putOk = true;
+                        break;
+                    }
+                    // Non-retryable client errors (4xx except 429 which resilientFetch already handles)
+                    if (response.status >= 400 && response.status < 500) {
+                        failed = `chunk PUT failed permanently (HTTP ${response.status})`;
+                        log('error', failed);
+                        signalUploaders();
+                        return;
+                    }
+                    log('warn', `chunk PUT HTTP ${response.status} — will retry (${putAttempt + 1}/${CHUNK_PUT_MAX_RETRIES})`);
+                } catch (err) {
+                    if (putAttempt >= CHUNK_PUT_MAX_RETRIES) {
+                        failed = `chunk PUT failed after ${CHUNK_PUT_MAX_RETRIES} retries: ${err instanceof Error ? err.message : String(err)}`;
+                        log('error', failed);
+                        signalUploaders();
+                        return;
+                    }
+                    log('warn', `chunk PUT error (attempt ${putAttempt + 1}): ${err instanceof Error ? err.message : String(err)}`);
                 }
-            } catch (err) {
-                failed = `chunk PUT failed: ${err instanceof Error ? err.message : String(err)}`;
+            }
+            if (!putOk && !failed) {
+                failed = `chunk PUT failed after ${CHUNK_PUT_MAX_RETRIES} retries`;
                 log('error', failed);
                 signalUploaders();
                 return;
@@ -578,7 +608,19 @@ workerScope.onmessage = async (event) => {
         signalUploaders();
         await Promise.all(uploadWorkers);
         if (failed) {
-            fallback(failed);
+            // Option C: report the file as failed — do NOT fallback to a plain
+            // byte upload, which would restart from 0%. The main thread receives
+            // a `done` with a synthetic 500 status so it marks only this file
+            // as errored and moves on to the next one.
+            log('error', `upload failed — skipping file, not restarting: ${failed}`);
+            workerScope.postMessage({
+                type: 'done',
+                status: 500,
+                body: { message: failed },
+                reusedBytes,
+                uploadedBytes,
+                fileHash: null,
+            });
             return;
         }
 
