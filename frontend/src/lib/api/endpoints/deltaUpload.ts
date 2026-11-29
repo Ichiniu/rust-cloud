@@ -38,7 +38,7 @@ function newUploadId(): string {
  *  running at once can't exhaust the browser's ~6-per-host budget. */
 export const DELTA_UPLOAD_MIN_SIZE = 8 * 1024 * 1024;
 
-const WORKER_CACHE_BUSTER = '20261128';
+const WORKER_CACHE_BUSTER = '20261129';
 const DELTA_WORKER_URL = `${base}/workers/deltaWorker.js?v=${WORKER_CACHE_BUSTER}`;
 const DELTA_TIMEOUT_BASE_MS = 120_000;
 const DELTA_TIMEOUT_PER_GB_MS = 600_000;

@@ -1780,10 +1780,10 @@ pub struct RateLimitConfig {
     pub user_profile_max_requests: u32,
     /// User-profile lookup window in seconds (default: 60).
     pub user_profile_window_secs: u64,
-    /// Max delta-upload requests per caller per window (default: 240).
+    /// Max delta-upload requests per caller per window (default: 5000).
     ///
-    /// Generous for a real client — chunk PUTs carry up to 100 MB each
-    /// — while stopping pin/negotiate floods.
+    /// Sized for high-throughput parallel chunk PUTs + hash negotiation on
+    /// multi-gigabyte uploads at 150+ Mbps, while stopping unbounded floods.
     pub delta_upload_max_requests: u32,
     /// Delta-upload window in seconds (default: 60).
     pub delta_upload_window_secs: u64,
@@ -1804,7 +1804,7 @@ impl Default for RateLimitConfig {
             // an operator who sets nothing sees no behaviour change.
             user_profile_max_requests: 60,
             user_profile_window_secs: 60,
-            delta_upload_max_requests: 240,
+            delta_upload_max_requests: 5000,
             delta_upload_window_secs: 60,
         }
     }
@@ -5592,7 +5592,7 @@ mod tests {
         let rl = RateLimitConfig::default();
         assert_eq!(rl.user_profile_max_requests, 60);
         assert_eq!(rl.user_profile_window_secs, 60);
-        assert_eq!(rl.delta_upload_max_requests, 240);
+        assert_eq!(rl.delta_upload_max_requests, 5000);
         assert_eq!(rl.delta_upload_window_secs, 60);
     }
 

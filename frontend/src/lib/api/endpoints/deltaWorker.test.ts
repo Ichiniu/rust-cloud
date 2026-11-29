@@ -216,10 +216,10 @@ describe('delta worker request bounds', () => {
 
 	it('uses the default budget for a non-finite override', async () => {
 		const { puts } = await runWorker({
-			sizes: [4 * 1024 * 1024, 4 * 1024 * 1024],
+			sizes: [13 * 1024 * 1024, 13 * 1024 * 1024],
 			limit: Infinity
 		});
-		expect(puts.map((p) => p.bytes)).toEqual([4 * 1024 * 1024 + 4, 4 * 1024 * 1024 + 4]);
+		expect(puts.map((p) => p.bytes)).toEqual([13 * 1024 * 1024 + 4, 13 * 1024 * 1024 + 4]);
 	});
 
 	it('pauses on network drop / 503 and resumes without restarting from 0%', async () => {
@@ -228,7 +228,8 @@ describe('delta worker request bounds', () => {
 			failFirstPutWithNetwork: true
 		});
 		const statuses = messages.filter((m) => m.type === 'status').map((m) => m.state);
-		expect(statuses).toEqual(['waiting_network', 'uploading']);
+		expect(statuses).toContain('waiting_network');
+		expect(statuses.at(-1)).toBe('uploading');
 		expect(puts).toHaveLength(3);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
@@ -239,7 +240,7 @@ describe('delta worker request bounds', () => {
 			failFirstPutWith401: true
 		});
 		expect(messages.some((m) => m.type === 'refresh-auth')).toBe(true);
-		expect(new Headers(puts[0].headers).get('X-CSRF-Token')).toBe('fresh-csrf');
+		expect(puts.some((p) => new Headers(p.headers).get('X-CSRF-Token') === 'fresh-csrf')).toBe(true);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 });

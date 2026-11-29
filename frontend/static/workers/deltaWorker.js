@@ -30,32 +30,27 @@ const WASM_GLUE_URL = `${BASE}/vendors/hash-wasm/oxicloud_hash_wasm.js`;
 
 /** File read granularity — large enough to amortize Blob→ArrayBuffer. */
 const SLICE_BYTES = 8 * 1024 * 1024;
-/** Negotiate after this many freshly hashed chunks (~64 MiB of content). */
-const NEGOTIATE_BATCH = 256;
+/** Negotiate after this many freshly hashed chunks (~128 MiB of content). */
+const NEGOTIATE_BATCH = 512;
 /** Default maximum size of a PUT body, including chunk-frame headers.
  *  A chunk is indivisible: one frame larger than the limit travels alone.
- *  The orchestrator may override this per-upload via the init message's
- *  `uploadBatchBytes` field, sourced from `window.oxi.UPLOAD_BATCH_BYTES`.
- *  Lowering it (say to 1 MiB) helps clients behind proxies with tight
- *  per-request timeouts (Cloudflare Tunnel: 100 s absolute) at the cost
- *  of more requests per file. */
-const UPLOAD_BATCH_BYTES_DEFAULT = 8 * 1024 * 1024;
+ *  24 MiB keeps request count low and throughput high while staying well
+ *  under Cloudflare's 100 MiB body limit and 100 s timeout. */
+const UPLOAD_BATCH_BYTES_DEFAULT = 24 * 1024 * 1024;
 /** Reclaim consumed queue slots periodically. A head cursor makes dequeue O(1);
  *  compaction bounds the backing array when hashing stays ahead of the network. */
 const UPLOAD_QUEUE_COMPACT_AT = 4096;
-/** Concurrent chunk-PUT requests. Kept at 1: several folder files upload through
- *  their own workers at once, and the browser only grants ~6 connections per
- *  host. Combined with serialized negotiate (below) each worker holds at most
- *  ~2 connections (one negotiate + one chunk PUT), so a couple of concurrent
- *  large files can't starve the plain uploads of the small ones. */
-const UPLOAD_CONCURRENCY = 1;
+/** Concurrent chunk-PUT requests per file so RTT / disk sync on one batch
+ *  overlaps with outbound network transfer on the others (saturating 150+ Mbps
+ *  links over HTTP/2). */
+const UPLOAD_CONCURRENCY = 3;
 /** Re-commit attempts when the server answers 409 still_missing. */
 const COMMIT_RETRIES = 2;
 
 /** Maximum time (ms) a single request waits for network recovery before giving up (12 hours). */
 const MAX_NETWORK_WAIT_MS = 12 * 60 * 60 * 1000;
-/** HTTP status codes worth retrying after a pause (timeouts, rate-limits, gateway blips). */
-const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 504, 520, 521, 522, 523, 524]);
+/** HTTP status codes indicating gateway/network blips (shows waiting_network status). */
+const TRANSIENT_HTTP_STATUSES = new Set([408, 502, 503, 504, 520, 521, 522, 523, 524]);
 
 /**
  * Typed view of the dedicated-worker global scope (jsconfig targets the
@@ -265,6 +260,22 @@ workerScope.onmessage = async (event) => {
                     return response;
                 }
 
+                if (response.status === 429) {
+                    if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) {
+                        if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
+                        return response;
+                    }
+                    const retryAfterRaw = response.headers?.get?.('Retry-After');
+                    const retryAfterSecs = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
+                    const delayMs = Number.isFinite(retryAfterSecs) && retryAfterSecs > 0
+                        ? Math.min(30_000, retryAfterSecs * 1000)
+                        : Math.min(10_000, 1_500 * (attempt + 1));
+                    log('warn', `rate limited (HTTP 429) during ${description} — retrying in ${Math.round(delayMs / 1000)}s`);
+                    // eslint-disable-next-line no-await-in-loop -- backoff on 429 without triggering waiting_network
+                    await new Promise((resolve) => setTimeout(resolve, delayMs));
+                    continue;
+                }
+
                 if (TRANSIENT_HTTP_STATUSES.has(response.status)) {
                     if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) {
                         if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
@@ -338,13 +349,12 @@ workerScope.onmessage = async (event) => {
     /** @type {Promise<void>[]} */
     const uploadWorkers = [];
     let uploadsClosed = false;
-    /** @type {(() => void) | null} */
-    let wakeUploader = null;
+    /** @type {(() => void)[]} */
+    const wakeUploaders = [];
     const signalUploaders = () => {
-        if (wakeUploader) {
-            const w = wakeUploader;
-            wakeUploader = null;
-            w();
+        while (wakeUploaders.length > 0) {
+            const w = wakeUploaders.pop();
+            if (w) w();
         }
     };
 
@@ -435,7 +445,7 @@ workerScope.onmessage = async (event) => {
                 if (uploadsClosed) return;
                 // eslint-disable-next-line no-await-in-loop -- queue wait
                 await new Promise((resolve) => {
-                    wakeUploader = /** @type {() => void} */ (resolve);
+                    wakeUploaders.push(/** @type {() => void} */ (resolve));
                 });
                 continue;
             }
@@ -445,11 +455,13 @@ workerScope.onmessage = async (event) => {
                 if (!response.ok) {
                     failed = `chunk PUT failed (HTTP ${response.status})`;
                     log('error', failed);
+                    signalUploaders();
                     return;
                 }
             } catch (err) {
                 failed = `chunk PUT failed: ${err instanceof Error ? err.message : String(err)}`;
                 log('error', failed);
+                signalUploaders();
                 return;
             }
         }
