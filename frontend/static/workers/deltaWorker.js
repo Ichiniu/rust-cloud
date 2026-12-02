@@ -646,9 +646,9 @@ workerScope.onmessage = async (event) => {
         const commitJson = JSON.stringify(commitBody);
         for (let attempt = 0; ; attempt++) {
             // eslint-disable-next-line no-await-in-loop -- retry loop
-            const response = await resilientFetch(
+            let response = await resilientFetch(
                 () => ({
-                    url: `${BASE}/api/files/delta/commit`,
+                    url: `${BASE}/api/files/delta/commit?async=1`,
                     init: {
                         method: 'POST',
                         headers: buildMutHeaders(),
@@ -663,6 +663,31 @@ workerScope.onmessage = async (event) => {
                 // eslint-disable-next-line no-await-in-loop -- retry loop
                 body = await response.json();
             } catch (_) {}
+
+            if (response.status === 202 && typeof body?.job_id === 'string') {
+                const jobId = body.job_id;
+                log('info', `commit accepted for background verification (job=${jobId})`);
+                while (response.status === 202) {
+                    // eslint-disable-next-line no-await-in-loop -- polling interval
+                    await new Promise((resolve) => setTimeout(resolve, 2000));
+                    // eslint-disable-next-line no-await-in-loop -- poll background commit status
+                    response = await resilientFetch(
+                        () => ({
+                            url: `${BASE}/api/files/delta/commit/${encodeURIComponent(jobId)}`,
+                            init: {
+                                method: 'GET',
+                                headers: currentCsrfToken ? { 'X-CSRF-Token': currentCsrfToken } : {}
+                            }
+                        }),
+                        'commit status'
+                    );
+                    body = null;
+                    try {
+                        // eslint-disable-next-line no-await-in-loop -- parse poll response
+                        body = await response.json();
+                    } catch (_) {}
+                }
+            }
 
             const stillMissing = response.status === 409 && Array.isArray(body?.still_missing);
             if (stillMissing && attempt < COMMIT_RETRIES) {

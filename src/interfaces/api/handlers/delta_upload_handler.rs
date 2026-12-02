@@ -14,7 +14,7 @@
 use axum::{
     Json,
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -24,8 +24,9 @@ use std::sync::Arc;
 use tokio_stream::StreamExt;
 
 use crate::application::services::delta_upload_service::{
-    DeltaChunksResponse, DeltaCommitOutcome, DeltaCommitRequest, DeltaDownloadOutcome,
-    DeltaDownloadRequest, DeltaManifestResponse, DeltaNegotiateRequest, DeltaNegotiateResponse,
+    DeltaAsyncCommitOutcome, DeltaChunksResponse, DeltaCommitJobOutcome, DeltaCommitOutcome,
+    DeltaCommitRequest, DeltaDownloadOutcome, DeltaDownloadRequest, DeltaManifestResponse,
+    DeltaNegotiateRequest, DeltaNegotiateResponse,
 };
 use crate::common::di::AppState;
 use crate::common::errors::DomainError;
@@ -33,8 +34,26 @@ use crate::infrastructure::services::blob_handler::CDC_MAX_CHUNK;
 use crate::interfaces::errors::AppError;
 use crate::interfaces::middleware::auth::AuthUser;
 use http_body_util::BodyStream;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
+
+/// 202 body of `POST /api/files/delta/commit?async=1` and
+/// `GET /api/files/delta/commit/{job_id}` while background verification runs.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeltaCommitJobResponse {
+    pub job_id: Uuid,
+    pub status: &'static str,
+}
+
+/// Optional query parameters for `POST /api/files/delta/commit`.
+#[derive(Debug, Deserialize, Default)]
+pub struct DeltaCommitQuery {
+    /// When `"1"` or `"true"`, slow verification + manifest attachment runs in
+    /// the background and the endpoint returns `202 Accepted` with a `job_id`.
+    #[serde(rename = "async")]
+    pub r#async: Option<String>,
+}
 
 /// 409 body of `POST /api/files/delta/commit` when chunks vanished between
 /// negotiate and commit (GC race) or were never claimable: the client
@@ -206,6 +225,26 @@ pub async fn delta_upload_chunks(
     Ok(Json(response))
 }
 
+async fn commit_done_response(
+    state: &Arc<AppState>,
+    caller_id: Uuid,
+    mut file: crate::application::dtos::file_dto::FileDto,
+    created: bool,
+) -> Response {
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    crate::interfaces::api::handlers::caller_flags::enrich_file_flags(
+        state,
+        &mut file,
+        crate::domain::services::authorization::Subject::User(caller_id),
+    )
+    .await;
+    (status, Json(file)).into_response()
+}
+
 #[utoipa::path(
     post,
     path = "/api/files/delta/commit",
@@ -213,6 +252,7 @@ pub async fn delta_upload_chunks(
     responses(
         (status = 201, description = "File created from the committed chunk sequence", body = crate::application::dtos::file_dto::FileDto),
         (status = 200, description = "Existing file's content replaced", body = crate::application::dtos::file_dto::FileDto),
+        (status = 202, description = "Commit accepted for background verification (when ?async=1)", body = DeltaCommitJobResponse),
         (status = 400, description = "Malformed request, or the declared file_hash does not match the chunk sequence", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Target folder/file not found or not accessible", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "Chunks not claimable — upload them and retry", body = DeltaStillMissingResponse),
@@ -225,9 +265,42 @@ pub async fn delta_upload_chunks(
 pub async fn delta_commit(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
+    Query(query): Query<DeltaCommitQuery>,
     Json(request): Json<DeltaCommitRequest>,
 ) -> Result<Response, AppError> {
     check_rate_limit(&state, &auth_user)?;
+    let use_async = query
+        .r#async
+        .as_deref()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+    if use_async {
+        let outcome = state
+            .applications
+            .delta_upload_service
+            .start_async_commit_with_perms(auth_user.id, request)
+            .await
+            .map_err(AppError::from)?;
+        return Ok(match outcome {
+            DeltaAsyncCommitOutcome::Done { file, created } => {
+                commit_done_response(&state, auth_user.id, file, created).await
+            }
+            DeltaAsyncCommitOutcome::StillMissing(still_missing) => (
+                StatusCode::CONFLICT,
+                Json(DeltaStillMissingResponse { still_missing }),
+            )
+                .into_response(),
+            DeltaAsyncCommitOutcome::Accepted { job_id } => (
+                StatusCode::ACCEPTED,
+                Json(DeltaCommitJobResponse {
+                    job_id,
+                    status: "pending",
+                }),
+            )
+                .into_response(),
+        });
+    }
+
     let outcome = state
         .applications
         .delta_upload_service
@@ -235,25 +308,56 @@ pub async fn delta_commit(
         .await
         .map_err(AppError::from)?;
     Ok(match outcome {
-        DeltaCommitOutcome::Done { mut file, created } => {
-            let status = if created {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            };
-            crate::interfaces::api::handlers::caller_flags::enrich_file_flags(
-                &state,
-                &mut file,
-                crate::domain::services::authorization::Subject::User(auth_user.id),
-            )
-            .await;
-            (status, Json(file)).into_response()
+        DeltaCommitOutcome::Done { file, created } => {
+            commit_done_response(&state, auth_user.id, file, created).await
         }
         DeltaCommitOutcome::StillMissing(still_missing) => (
             StatusCode::CONFLICT,
             Json(DeltaStillMissingResponse { still_missing }),
         )
             .into_response(),
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/files/delta/commit/{job_id}",
+    params(("job_id" = Uuid, Path, description = "Async delta commit job ID")),
+    responses(
+        (status = 201, description = "File created from the committed chunk sequence", body = crate::application::dtos::file_dto::FileDto),
+        (status = 200, description = "Existing file's content replaced", body = crate::application::dtos::file_dto::FileDto),
+        (status = 202, description = "Background verification still in progress", body = DeltaCommitJobResponse),
+        (status = 400, description = "Verification failed (chunk sequence mismatch)", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "Job not found or not owned by caller", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 429, description = "Rate limited", body = crate::interfaces::errors::ApiErrorBody),
+    ),
+    security(("bearerAuth" = [])),
+    tag = "delta-upload"
+)]
+pub async fn delta_commit_status(
+    State(state): State<Arc<AppState>>,
+    auth_user: AuthUser,
+    Path(job_id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    check_rate_limit(&state, &auth_user)?;
+    let outcome = state
+        .applications
+        .delta_upload_service
+        .commit_job_status_with_perms(auth_user.id, job_id)
+        .await
+        .map_err(AppError::from)?;
+    Ok(match outcome {
+        DeltaCommitJobOutcome::Pending => (
+            StatusCode::ACCEPTED,
+            Json(DeltaCommitJobResponse {
+                job_id,
+                status: "pending",
+            }),
+        )
+            .into_response(),
+        DeltaCommitJobOutcome::Done { file, created } => {
+            commit_done_response(&state, auth_user.id, file, created).await
+        }
     })
 }
 

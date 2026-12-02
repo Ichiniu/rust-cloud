@@ -26,10 +26,13 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::Stream;
+use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -39,7 +42,7 @@ use crate::application::ports::file_ports::{FileUploadUseCase, StoredBlob};
 use crate::application::ports::storage_ports::{FileReadPort, StorageUsagePort};
 use crate::application::services::file_upload_service::FileUploadService;
 use crate::application::services::storage_usage_service::StorageUsageService;
-use crate::common::errors::DomainError;
+use crate::common::errors::{DomainError, ErrorKind};
 use crate::common::mime_detect::{MAGIC_BYTES_LEN, refine_content_type};
 use crate::domain::services::authorization::{Permission, Resource, Subject};
 use crate::infrastructure::repositories::pg::FileBlobReadRepository;
@@ -142,6 +145,7 @@ pub enum DeltaDownloadOutcome {
 }
 
 /// Resolved commit mode after request validation.
+#[derive(Clone)]
 enum CommitMode {
     Create { name: String, folder_id: String },
     Update { file_id: String },
@@ -162,6 +166,52 @@ pub enum DeltaCommitOutcome {
     StillMissing(Vec<String>),
 }
 
+/// Outcome of an asynchronous commit request (`?async=1`).
+#[allow(clippy::large_enum_variant)]
+pub enum DeltaAsyncCommitOutcome {
+    /// Whole-file fast path completed immediately.
+    Done { file: FileDto, created: bool },
+    /// Some chunks could not be pinned.
+    StillMissing(Vec<String>),
+    /// Chunks are pinned; verification and manifest attachment are running
+    /// in the background. Poll `GET /api/files/delta/commit/{job_id}`.
+    Accepted { job_id: Uuid },
+}
+
+/// Outcome of polling an async commit job.
+#[allow(clippy::large_enum_variant)]
+pub enum DeltaCommitJobOutcome {
+    Pending,
+    Done { file: FileDto, created: bool },
+}
+
+#[derive(Clone)]
+enum CommitJobTerminal {
+    Done { file: FileDto, created: bool },
+    Failed { kind: ErrorKind, message: String },
+}
+
+struct CommitJob {
+    caller_id: Uuid,
+    result: RwLock<Option<CommitJobTerminal>>,
+}
+
+struct PinnedCommit {
+    file_hash: String,
+    chunks: Vec<DeltaChunkRef>,
+    distinct: Vec<String>,
+    total_size: u64,
+    mode: CommitMode,
+    source_modified_at: Option<i64>,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum PreparedCommit {
+    Done { file: FileDto, created: bool },
+    StillMissing(Vec<String>),
+    Pinned(PinnedCommit),
+}
+
 // ── Service ──────────────────────────────────────────────────────────────────
 
 /// Orchestrates the three delta-upload steps. All authorization lives here
@@ -178,6 +228,8 @@ pub struct DeltaUploadService {
     /// Per-request ceiling for batched chunk downloads — same budget as
     /// the chunk-upload requests (`chunk_max_bytes`).
     max_download_batch: u64,
+    /// In-flight and recently completed async commit jobs (6h TTL).
+    commit_jobs: Cache<Uuid, Arc<CommitJob>>,
 }
 
 impl DeltaUploadService {
@@ -199,6 +251,10 @@ impl DeltaUploadService {
             authz,
             max_total_size,
             max_download_batch,
+            commit_jobs: Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(Duration::from_secs(6 * 3600))
+                .build(),
         }
     }
 
@@ -287,6 +343,106 @@ impl DeltaUploadService {
         caller_id: Uuid,
         request: DeltaCommitRequest,
     ) -> Result<DeltaCommitOutcome, DomainError> {
+        match self.prepare_commit(caller_id, request).await? {
+            PreparedCommit::Done { file, created } => Ok(DeltaCommitOutcome::Done { file, created }),
+            PreparedCommit::StillMissing(missing) => Ok(DeltaCommitOutcome::StillMissing(missing)),
+            PreparedCommit::Pinned(pinned) => {
+                let (file, created) = self.finalize_commit(caller_id, pinned).await?;
+                Ok(DeltaCommitOutcome::Done { file, created })
+            }
+        }
+    }
+
+    /// Async variant of Step 3 (`?async=1`): runs shape validation, AuthZ,
+    /// quota, whole-file fast path, and chunk pinning synchronously, then
+    /// spawns the slow disk-read verification + manifest attachment in the
+    /// background so the HTTP response returns immediately under Cloudflare's
+    /// 100 s timeout.
+    pub async fn start_async_commit_with_perms(
+        self: &Arc<Self>,
+        caller_id: Uuid,
+        request: DeltaCommitRequest,
+    ) -> Result<DeltaAsyncCommitOutcome, DomainError> {
+        match self.prepare_commit(caller_id, request).await? {
+            PreparedCommit::Done { file, created } => {
+                Ok(DeltaAsyncCommitOutcome::Done { file, created })
+            }
+            PreparedCommit::StillMissing(missing) => {
+                Ok(DeltaAsyncCommitOutcome::StillMissing(missing))
+            }
+            PreparedCommit::Pinned(pinned) => {
+                let job_id = Uuid::new_v4();
+                let job = Arc::new(CommitJob {
+                    caller_id,
+                    result: RwLock::new(None),
+                });
+                self.commit_jobs.insert(job_id, Arc::clone(&job));
+
+                let svc = Arc::clone(self);
+                tokio::spawn(async move {
+                    let terminal = match svc.finalize_commit(caller_id, pinned).await {
+                        Ok((file, created)) => CommitJobTerminal::Done { file, created },
+                        Err(err) => CommitJobTerminal::Failed {
+                            kind: err.kind,
+                            message: err.message,
+                        },
+                    };
+                    *job.result.write().await = Some(terminal);
+                });
+
+                Ok(DeltaAsyncCommitOutcome::Accepted { job_id })
+            }
+        }
+    }
+
+    /// Poll an async commit job. Non-owners and unknown job IDs both receive
+    /// `NotFound` (anti-enumeration), and denials are audited.
+    pub async fn commit_job_status_with_perms(
+        &self,
+        caller_id: Uuid,
+        job_id: Uuid,
+    ) -> Result<DeltaCommitJobOutcome, DomainError> {
+        let Some(job) = self.commit_jobs.get(&job_id) else {
+            tracing::info!(
+                target: "audit",
+                event = "delta_commit_job.rejected",
+                reason = "not_found",
+                caller_id = %caller_id,
+                job_id = %job_id,
+                "👮🏻‍♂️ Delta commit job poll rejected: job not found",
+            );
+            return Err(DomainError::not_found("CommitJob", job_id.to_string()));
+        };
+        if job.caller_id != caller_id {
+            tracing::info!(
+                target: "audit",
+                event = "delta_commit_job.rejected",
+                reason = "not_owner",
+                caller_id = %caller_id,
+                job_id = %job_id,
+                owner_id = %job.caller_id,
+                "👮🏻‍♂️ Delta commit job poll rejected: caller is not the job owner",
+            );
+            return Err(DomainError::not_found("CommitJob", job_id.to_string()));
+        }
+        let guard = job.result.read().await;
+        match guard.as_ref() {
+            None => Ok(DeltaCommitJobOutcome::Pending),
+            Some(CommitJobTerminal::Done { file, created }) => Ok(DeltaCommitJobOutcome::Done {
+                file: file.clone(),
+                created: *created,
+            }),
+            Some(CommitJobTerminal::Failed { kind, message }) => {
+                Err(DomainError::new(*kind, "DeltaCommit", message.clone()))
+            }
+        }
+    }
+
+    async fn prepare_commit(
+        &self,
+        caller_id: Uuid,
+        request: DeltaCommitRequest,
+    ) -> Result<PreparedCommit, DomainError> {
         // ── Shape ─────────────────────────────────────────────────
         if !is_valid_hash(&request.file_hash) {
             return Err(DomainError::validation_error(
@@ -419,7 +575,7 @@ impl DeltaUploadService {
                     source_modified_at,
                 )
                 .await?;
-            return Ok(DeltaCommitOutcome::Done {
+            return Ok(PreparedCommit::Done {
                 file,
                 created: matches!(mode, CommitMode::Create { .. }),
             });
@@ -444,16 +600,39 @@ impl DeltaUploadService {
                 still_missing.len(),
                 distinct.len()
             );
-            return Ok(DeltaCommitOutcome::StillMissing(still_missing));
+            return Ok(PreparedCommit::StillMissing(still_missing));
         }
+
+        Ok(PreparedCommit::Pinned(PinnedCommit {
+            file_hash: request.file_hash,
+            chunks: request.chunks,
+            distinct,
+            total_size,
+            mode,
+            source_modified_at,
+        }))
+    }
+
+    async fn finalize_commit(
+        &self,
+        caller_id: Uuid,
+        pinned: PinnedCommit,
+    ) -> Result<(FileDto, bool), DomainError> {
+        let PinnedCommit {
+            file_hash,
+            chunks,
+            distinct,
+            total_size,
+            mode,
+            source_modified_at,
+        } = pinned;
 
         // ── Verify: the declared file_hash is recomputed from the pinned
         //    bytes before any manifest row can exist. ──
         let verification = self
             .dedup
             .hash_chunk_sequence(
-                request
-                    .chunks
+                chunks
                     .iter()
                     .map(|c| (c.h.clone(), c.s))
                     .collect::<Vec<_>>(),
@@ -469,20 +648,20 @@ impl DeltaUploadService {
                     event = "delta_upload.rejected",
                     reason = "chunk_verification_failed",
                     caller_id = %caller_id,
-                    file_hash = %request.file_hash,
+                    file_hash = %file_hash,
                     "👮🏻‍♂️ Delta commit rejected: chunk sequence failed verification read",
                 );
                 return Err(e);
             }
         };
-        if computed_hash != request.file_hash {
+        if computed_hash != file_hash {
             self.dedup.release_pinned_chunks(&distinct).await;
             tracing::info!(
                 target: "audit",
                 event = "delta_upload.rejected",
                 reason = "file_hash_mismatch",
                 caller_id = %caller_id,
-                declared_hash = %request.file_hash,
+                declared_hash = %file_hash,
                 computed_hash = %computed_hash,
                 "👮🏻‍♂️ Delta commit rejected: declared file_hash does not match the chunk sequence",
             );
@@ -500,26 +679,33 @@ impl DeltaUploadService {
         // that fallback, so the one upload path that lacked it is covered
         // too rather than this one being covered twice.
         let content_type = refine_content_type(&head, &display_name, "");
-        // `request.chunks` is owned and dead after this line (only
-        // `request.file_hash` is read below), so move the hashes out instead of
+        // `chunks` is owned and dead after this line (only
+        // `file_hash` is read below), so move the hashes out instead of
         // cloning each 64-char hash a third time — the distinct set and the
         // verification tuple already materialized it twice (benches/ROUND25.md §M2).
         let (chunk_hashes, chunk_sizes): (Vec<String>, Vec<u64>) =
-            request.chunks.into_iter().map(|c| (c.h, c.s)).unzip();
-        let attached = self
+            chunks.into_iter().map(|c| (c.h, c.s)).unzip();
+        let attached = match self
             .dedup
             .attach_manifest(
-                &request.file_hash,
+                &file_hash,
                 &chunk_hashes,
                 &chunk_sizes,
                 total_size,
                 Some(content_type.clone()),
                 &distinct,
             )
-            .await?;
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => {
+                self.dedup.release_pinned_chunks(&distinct).await;
+                return Err(e);
+            }
+        };
 
         let blob = StoredBlob {
-            hash: request.file_hash.clone(),
+            hash: file_hash,
             size: attached.size(),
             is_new_blob: !attached.was_deduplicated(),
         };
@@ -532,10 +718,7 @@ impl DeltaUploadService {
                 source_modified_at,
             )
             .await?;
-        Ok(DeltaCommitOutcome::Done {
-            file,
-            created: matches!(mode, CommitMode::Create { .. }),
-        })
+        Ok((file, matches!(mode, CommitMode::Create { .. })))
     }
 
     // ── Delta download ("download only what changed") ────────────
