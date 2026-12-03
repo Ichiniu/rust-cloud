@@ -76,7 +76,7 @@ use crate::interfaces::api::handlers::chunked_upload_handler::{
     cancel_upload, complete_upload, create_upload, get_upload_status, upload_chunk,
 };
 use crate::interfaces::api::handlers::delta_upload_handler::{
-    delta_commit, delta_commit_status, delta_commit_status, delta_download_chunks, delta_file_manifest, delta_negotiate,
+    delta_commit, delta_commit_status, delta_download_chunks, delta_file_manifest, delta_negotiate,
     delta_upload_chunks,
 };
 use crate::interfaces::api::handlers::file_handler::{
@@ -263,7 +263,6 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/delta/negotiate", post(delta_negotiate))
         .route("/delta/chunks", put(delta_upload_chunks))
         .route("/delta/commit", post(delta_commit))
-        .route("/delta/commit/{job_id}", get(delta_commit_status))
         .route("/delta/commit/{job_id}", get(delta_commit_status))
         .route("/delta/download", post(delta_download_chunks))
         .route("/{id}/manifest", get(delta_file_manifest))

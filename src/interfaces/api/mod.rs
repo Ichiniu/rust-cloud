@@ -119,7 +119,6 @@ use crate::interfaces::middleware::server_status::{HeaderPayload, ProgressHeader
         handlers::delta_upload_handler::delta_upload_chunks,
         handlers::delta_upload_handler::delta_commit,
         handlers::delta_upload_handler::delta_commit_status,
-        handlers::delta_upload_handler::delta_commit_status,
         handlers::delta_upload_handler::delta_file_manifest,
         handlers::delta_upload_handler::delta_download_chunks,
         handlers::file_handler::download_file,
