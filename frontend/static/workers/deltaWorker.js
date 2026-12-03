@@ -240,12 +240,12 @@ workerScope.onmessage = async (event) => {
                     continue;
                 }
 
-                if (response.status === 401 && !authRetried) {
+                if ((response.status === 401 || response.status === 403) && !authRetried) {
                     authRetried = true;
-                    // eslint-disable-next-line no-await-in-loop -- refresh once on 401
+                    // eslint-disable-next-line no-await-in-loop -- refresh once on 401/403 (stale session or rotated CSRF token)
                     const refreshed = await requestAuthRefresh();
                     if (refreshed.ok) {
-                        log('info', `session refreshed during ${description} — resuming upload`);
+                        log('info', `session/CSRF refreshed during ${description} (HTTP ${response.status}) — resuming upload`);
                         continue;
                     }
                     if (refreshed.networkError && Date.now() - firstFailureAt < MAX_NETWORK_WAIT_MS) {
@@ -616,7 +616,7 @@ workerScope.onmessage = async (event) => {
             workerScope.postMessage({
                 type: 'done',
                 status: 500,
-                body: { message: failed },
+                body: { message: failed, noFallback: true },
                 reusedBytes,
                 uploadedBytes,
                 fileHash: null,

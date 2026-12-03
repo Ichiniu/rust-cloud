@@ -38,7 +38,7 @@ function newUploadId(): string {
  *  running at once can't exhaust the browser's ~6-per-host budget. */
 export const DELTA_UPLOAD_MIN_SIZE = 8 * 1024 * 1024;
 
-const WORKER_CACHE_BUSTER = '20261202';
+const WORKER_CACHE_BUSTER = '20261203';
 const DELTA_WORKER_URL = `${base}/workers/deltaWorker.js?v=${WORKER_CACHE_BUSTER}`;
 const DELTA_TIMEOUT_BASE_MS = 120_000;
 const DELTA_TIMEOUT_PER_GB_MS = 600_000;
@@ -352,6 +352,15 @@ export function tryDeltaUpload(
 				}
 				if (msg.status === 409 && !msg.body?.still_missing) {
 					uploadLog.warn(`[${id}] delta conflict (HTTP 409)`, { file: file.name, errorMsg });
+					settle({ ok: false, errorMsg, errorType, status: msg.status });
+					return;
+				}
+				const bodyWithNoFallback = msg.body as { noFallback?: unknown } | undefined;
+				if (bodyWithNoFallback?.noFallback === true) {
+					uploadLog.error(`[${id}] delta failed without fallback (HTTP ${msg.status})`, {
+						file: file.name,
+						errorMsg
+					});
 					settle({ ok: false, errorMsg, errorType, status: msg.status });
 					return;
 				}
