@@ -37,8 +37,12 @@ function newUploadId(): string {
  *  bandwidth); the worker self-bounds its concurrent connections so a few
  *  running at once can't exhaust the browser's ~6-per-host budget. */
 export const DELTA_UPLOAD_MIN_SIZE = 8 * 1024 * 1024;
+/** Above 90 MiB, a plain single-POST `/api/files/upload` fallback cannot pass
+ *  Cloudflare's 100 MiB proxy ceiling (HTTP 413). Report the error cleanly
+ *  instead of throwing multi-GB payloads at `/api/files/upload`. */
+const DIRECT_UPLOAD_FALLBACK_MAX_BYTES = 90 * 1024 * 1024;
 
-const WORKER_CACHE_BUSTER = '20261203';
+const WORKER_CACHE_BUSTER = '20261204';
 const DELTA_WORKER_URL = `${base}/workers/deltaWorker.js?v=${WORKER_CACHE_BUSTER}`;
 const DELTA_TIMEOUT_BASE_MS = 120_000;
 const DELTA_TIMEOUT_PER_GB_MS = 600_000;
@@ -199,6 +203,18 @@ export function tryDeltaUpload(
 		const armTimeout = () => {
 			clearTimeout(timer);
 			timer = setTimeout(() => {
+				if (file.size > DIRECT_UPLOAD_FALLBACK_MAX_BYTES) {
+					uploadLog.error(
+						`[${id}] delta timeout after ${Math.round(timeoutMs / 1000)}s on large file — failing without 413 fallback`,
+						{ file: file.name, size: file.size }
+					);
+					settle({
+						ok: false,
+						errorMsg: 'Delta upload timed out',
+						status: 504
+					});
+					return;
+				}
 				uploadLog.error(
 					`[${id}] delta timeout after ${Math.round(timeoutMs / 1000)}s — falling back to direct upload`,
 					{ file: file.name, size: file.size }
@@ -227,6 +243,18 @@ export function tryDeltaUpload(
 			// re-arms.
 			if (typeof document !== 'undefined' && document.hidden) return;
 			stallTimer = setTimeout(() => {
+				if (file.size > DIRECT_UPLOAD_FALLBACK_MAX_BYTES) {
+					uploadLog.error(
+						`[${id}] delta worker went silent for ${STALL_MS / 1000}s on large file — aborting delta without 413 fallback`,
+						{ file: file.name, size: file.size }
+					);
+					settle({
+						ok: false,
+						errorMsg: 'Delta upload stalled waiting for server response',
+						status: 504
+					});
+					return;
+				}
 				usable = false;
 				uploadLog.error(
 					`[${id}] delta worker went silent for ${STALL_MS / 1000}s — disabling delta for this tab (later files this session will go direct)`,
@@ -254,7 +282,7 @@ export function tryDeltaUpload(
 			armStall(); // worker is alive — reset the liveness watchdog
 			const msg = event.data;
 			if (msg.type === 'heartbeat') {
-				if (waitingForNetwork) armTimeout();
+				armTimeout();
 				return;
 			}
 			if (msg.type === 'status') {
@@ -313,6 +341,18 @@ export function tryDeltaUpload(
 				return;
 			}
 			if (msg.type === 'fallback') {
+				if (file.size > DIRECT_UPLOAD_FALLBACK_MAX_BYTES) {
+					uploadLog.error(
+						`[${id}] worker fallback refused on >90 MiB file to avoid HTTP 413: ${msg.reason ?? 'no reason'}`,
+						{ file: file.name, size: file.size }
+					);
+					settle({
+						ok: false,
+						errorMsg: msg.reason || 'Delta upload failed',
+						status: 500
+					});
+					return;
+				}
 				uploadLog.warn(`[${id}] worker requested fallback: ${msg.reason ?? 'no reason'}`, {
 					file: file.name
 				});
@@ -356,7 +396,10 @@ export function tryDeltaUpload(
 					return;
 				}
 				const bodyWithNoFallback = msg.body as { noFallback?: unknown } | undefined;
-				if (bodyWithNoFallback?.noFallback === true) {
+				if (
+					bodyWithNoFallback?.noFallback === true ||
+					file.size > DIRECT_UPLOAD_FALLBACK_MAX_BYTES
+				) {
 					uploadLog.error(`[${id}] delta failed without fallback (HTTP ${msg.status})`, {
 						file: file.name,
 						errorMsg
@@ -382,6 +425,14 @@ export function tryDeltaUpload(
 				filename: e?.filename,
 				lineno: e?.lineno
 			});
+			if (file.size > DIRECT_UPLOAD_FALLBACK_MAX_BYTES) {
+				settle({
+					ok: false,
+					errorMsg: e?.message || 'Delta upload worker failed',
+					status: 500
+				});
+				return;
+			}
 			settle(null);
 		};
 

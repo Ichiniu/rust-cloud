@@ -183,17 +183,27 @@ pub enum DeltaAsyncCommitOutcome {
 pub enum DeltaCommitJobOutcome {
     Pending,
     Done { file: FileDto, created: bool },
+    StillMissing(Vec<String>),
 }
 
 #[derive(Clone)]
 enum CommitJobTerminal {
     Done { file: FileDto, created: bool },
+    StillMissing(Vec<String>),
     Failed { kind: ErrorKind, message: String },
 }
 
 struct CommitJob {
     caller_id: Uuid,
     result: RwLock<Option<CommitJobTerminal>>,
+}
+
+struct ValidatedCommit {
+    file_hash: String,
+    chunks: Vec<DeltaChunkRef>,
+    total_size: u64,
+    mode: CommitMode,
+    source_modified_at: Option<i64>,
 }
 
 struct PinnedCommit {
@@ -203,6 +213,12 @@ struct PinnedCommit {
     total_size: u64,
     mode: CommitMode,
     source_modified_at: Option<i64>,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum FastPathOrValidated {
+    Done { file: FileDto, created: bool },
+    Validated(ValidatedCommit),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -344,7 +360,9 @@ impl DeltaUploadService {
         request: DeltaCommitRequest,
     ) -> Result<DeltaCommitOutcome, DomainError> {
         match self.prepare_commit(caller_id, request).await? {
-            PreparedCommit::Done { file, created } => Ok(DeltaCommitOutcome::Done { file, created }),
+            PreparedCommit::Done { file, created } => {
+                Ok(DeltaCommitOutcome::Done { file, created })
+            }
             PreparedCommit::StillMissing(missing) => Ok(DeltaCommitOutcome::StillMissing(missing)),
             PreparedCommit::Pinned(pinned) => {
                 let (file, created) = self.finalize_commit(caller_id, pinned).await?;
@@ -353,24 +371,25 @@ impl DeltaUploadService {
         }
     }
 
-    /// Async variant of Step 3 (`?async=1`): runs shape validation, AuthZ,
-    /// quota, whole-file fast path, and chunk pinning synchronously, then
-    /// spawns the slow disk-read verification + manifest attachment in the
-    /// background so the HTTP response returns immediately under Cloudflare's
-    /// 100 s timeout.
+    /// Async variant of Step 3 (`?async=1` or `Prefer: respond-async`): runs
+    /// fast shape validation, AuthZ, quota, and whole-file dedup check
+    /// synchronously, then spawns chunk pinning + disk-read verification +
+    /// manifest attachment in the background so the HTTP response returns in
+    /// milliseconds, well under Cloudflare's 100 s timeout and PostgreSQL's
+    /// primary `statement_timeout`.
     pub async fn start_async_commit_with_perms(
         self: &Arc<Self>,
         caller_id: Uuid,
         request: DeltaCommitRequest,
     ) -> Result<DeltaAsyncCommitOutcome, DomainError> {
-        match self.prepare_commit(caller_id, request).await? {
-            PreparedCommit::Done { file, created } => {
+        match self
+            .validate_and_authorize_commit(caller_id, request)
+            .await?
+        {
+            FastPathOrValidated::Done { file, created } => {
                 Ok(DeltaAsyncCommitOutcome::Done { file, created })
             }
-            PreparedCommit::StillMissing(missing) => {
-                Ok(DeltaAsyncCommitOutcome::StillMissing(missing))
-            }
-            PreparedCommit::Pinned(pinned) => {
+            FastPathOrValidated::Validated(validated) => {
                 let job_id = Uuid::new_v4();
                 let job = Arc::new(CommitJob {
                     caller_id,
@@ -380,8 +399,22 @@ impl DeltaUploadService {
 
                 let svc = Arc::clone(self);
                 tokio::spawn(async move {
-                    let terminal = match svc.finalize_commit(caller_id, pinned).await {
-                        Ok((file, created)) => CommitJobTerminal::Done { file, created },
+                    let terminal = match svc.pin_chunks_for_commit(caller_id, validated).await {
+                        Ok(PreparedCommit::Done { file, created }) => {
+                            CommitJobTerminal::Done { file, created }
+                        }
+                        Ok(PreparedCommit::StillMissing(missing)) => {
+                            CommitJobTerminal::StillMissing(missing)
+                        }
+                        Ok(PreparedCommit::Pinned(pinned)) => {
+                            match svc.finalize_commit(caller_id, pinned).await {
+                                Ok((file, created)) => CommitJobTerminal::Done { file, created },
+                                Err(err) => CommitJobTerminal::Failed {
+                                    kind: err.kind,
+                                    message: err.message,
+                                },
+                            }
+                        }
                         Err(err) => CommitJobTerminal::Failed {
                             kind: err.kind,
                             message: err.message,
@@ -402,47 +435,14 @@ impl DeltaUploadService {
         caller_id: Uuid,
         job_id: Uuid,
     ) -> Result<DeltaCommitJobOutcome, DomainError> {
-        let Some(job) = self.commit_jobs.get(&job_id) else {
-            tracing::info!(
-                target: "audit",
-                event = "delta_commit_job.rejected",
-                reason = "not_found",
-                caller_id = %caller_id,
-                job_id = %job_id,
-                "👮🏻‍♂️ Delta commit job poll rejected: job not found",
-            );
-            return Err(DomainError::not_found("CommitJob", job_id.to_string()));
-        };
-        if job.caller_id != caller_id {
-            tracing::info!(
-                target: "audit",
-                event = "delta_commit_job.rejected",
-                reason = "not_owner",
-                caller_id = %caller_id,
-                job_id = %job_id,
-                owner_id = %job.caller_id,
-                "👮🏻‍♂️ Delta commit job poll rejected: caller is not the job owner",
-            );
-            return Err(DomainError::not_found("CommitJob", job_id.to_string()));
-        }
-        let guard = job.result.read().await;
-        match guard.as_ref() {
-            None => Ok(DeltaCommitJobOutcome::Pending),
-            Some(CommitJobTerminal::Done { file, created }) => Ok(DeltaCommitJobOutcome::Done {
-                file: file.clone(),
-                created: *created,
-            }),
-            Some(CommitJobTerminal::Failed { kind, message }) => {
-                Err(DomainError::new(*kind, "DeltaCommit", message.clone()))
-            }
-        }
+        poll_commit_job(&self.commit_jobs, caller_id, job_id).await
     }
 
-    async fn prepare_commit(
+    async fn validate_and_authorize_commit(
         &self,
         caller_id: Uuid,
         request: DeltaCommitRequest,
-    ) -> Result<PreparedCommit, DomainError> {
+    ) -> Result<FastPathOrValidated, DomainError> {
         // ── Shape ─────────────────────────────────────────────────
         if !is_valid_hash(&request.file_hash) {
             return Err(DomainError::validation_error(
@@ -575,14 +575,28 @@ impl DeltaUploadService {
                     source_modified_at,
                 )
                 .await?;
-            return Ok(PreparedCommit::Done {
+            return Ok(FastPathOrValidated::Done {
                 file,
                 created: matches!(mode, CommitMode::Create { .. }),
             });
         }
 
+        Ok(FastPathOrValidated::Validated(ValidatedCommit {
+            file_hash: request.file_hash,
+            chunks: request.chunks,
+            total_size,
+            mode,
+            source_modified_at,
+        }))
+    }
+
+    async fn pin_chunks_for_commit(
+        &self,
+        caller_id: Uuid,
+        validated: ValidatedCommit,
+    ) -> Result<PreparedCommit, DomainError> {
         // ── Pin: atomically take one reference per distinct entitled chunk ──
-        let distinct = distinct_hashes(&request.chunks);
+        let distinct = distinct_hashes(&validated.chunks);
         let pinned = self
             .dedup
             .pin_claimable_chunks(caller_id, &distinct)
@@ -604,13 +618,31 @@ impl DeltaUploadService {
         }
 
         Ok(PreparedCommit::Pinned(PinnedCommit {
-            file_hash: request.file_hash,
-            chunks: request.chunks,
+            file_hash: validated.file_hash,
+            chunks: validated.chunks,
             distinct,
-            total_size,
-            mode,
-            source_modified_at,
+            total_size: validated.total_size,
+            mode: validated.mode,
+            source_modified_at: validated.source_modified_at,
         }))
+    }
+
+    async fn prepare_commit(
+        &self,
+        caller_id: Uuid,
+        request: DeltaCommitRequest,
+    ) -> Result<PreparedCommit, DomainError> {
+        match self
+            .validate_and_authorize_commit(caller_id, request)
+            .await?
+        {
+            FastPathOrValidated::Done { file, created } => {
+                Ok(PreparedCommit::Done { file, created })
+            }
+            FastPathOrValidated::Validated(validated) => {
+                self.pin_chunks_for_commit(caller_id, validated).await
+            }
+        }
     }
 
     async fn finalize_commit(
@@ -948,4 +980,102 @@ fn distinct_hashes(chunks: &[DeltaChunkRef]) -> Vec<String> {
         .filter(|c| seen.insert(c.h.as_str()))
         .map(|c| c.h.clone())
         .collect()
+}
+
+async fn poll_commit_job(
+    jobs: &Cache<Uuid, Arc<CommitJob>>,
+    caller_id: Uuid,
+    job_id: Uuid,
+) -> Result<DeltaCommitJobOutcome, DomainError> {
+    let Some(job) = jobs.get(&job_id) else {
+        tracing::info!(
+            target: "audit",
+            event = "delta_commit_job.rejected",
+            reason = "not_found",
+            caller_id = %caller_id,
+            job_id = %job_id,
+            "👮🏻‍♂️ Delta commit job poll rejected: job not found",
+        );
+        return Err(DomainError::not_found("CommitJob", job_id.to_string()));
+    };
+    if job.caller_id != caller_id {
+        tracing::info!(
+            target: "audit",
+            event = "delta_commit_job.rejected",
+            reason = "not_owner",
+            caller_id = %caller_id,
+            job_id = %job_id,
+            owner_id = %job.caller_id,
+            "👮🏻‍♂️ Delta commit job poll rejected: caller is not the job owner",
+        );
+        return Err(DomainError::not_found("CommitJob", job_id.to_string()));
+    }
+    let guard = job.result.read().await;
+    match guard.as_ref() {
+        None => Ok(DeltaCommitJobOutcome::Pending),
+        Some(CommitJobTerminal::Done { file, created }) => Ok(DeltaCommitJobOutcome::Done {
+            file: file.clone(),
+            created: *created,
+        }),
+        Some(CommitJobTerminal::StillMissing(missing)) => {
+            Ok(DeltaCommitJobOutcome::StillMissing(missing.clone()))
+        }
+        Some(CommitJobTerminal::Failed { kind, message }) => {
+            Err(DomainError::new(*kind, "DeltaCommit", message.clone()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn commit_job_poll_enforces_ownership_and_surfaces_states() {
+        let jobs: Cache<Uuid, Arc<CommitJob>> = Cache::builder().max_capacity(16).build();
+        let owner = Uuid::new_v4();
+        let intruder = Uuid::new_v4();
+        let job_id = Uuid::new_v4();
+        let job = Arc::new(CommitJob {
+            caller_id: owner,
+            result: RwLock::new(None),
+        });
+        jobs.insert(job_id, Arc::clone(&job));
+
+        // Unknown job ID → NotFound.
+        let missing_err = poll_commit_job(&jobs, owner, Uuid::new_v4())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(missing_err.kind, ErrorKind::NotFound);
+
+        // Non-owner → NotFound (anti-enumeration).
+        let intruder_err = poll_commit_job(&jobs, intruder, job_id)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(intruder_err.kind, ErrorKind::NotFound);
+
+        // Owner sees Pending while result is None.
+        assert!(matches!(
+            poll_commit_job(&jobs, owner, job_id).await.unwrap(),
+            DeltaCommitJobOutcome::Pending
+        ));
+
+        // Owner sees StillMissing when background pinning discovers missing chunks.
+        *job.result.write().await = Some(CommitJobTerminal::StillMissing(vec!["h1".into()]));
+        match poll_commit_job(&jobs, owner, job_id).await.unwrap() {
+            DeltaCommitJobOutcome::StillMissing(v) => assert_eq!(v, vec!["h1".to_string()]),
+            _ => panic!("expected StillMissing"),
+        }
+
+        // Owner sees Failed error when terminal failure occurs.
+        *job.result.write().await = Some(CommitJobTerminal::Failed {
+            kind: ErrorKind::InvalidInput,
+            message: "hash mismatch".into(),
+        });
+        let err = poll_commit_job(&jobs, owner, job_id).await.err().unwrap();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(err.message.contains("hash mismatch"));
+    }
 }

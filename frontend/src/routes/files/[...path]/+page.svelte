@@ -27,6 +27,8 @@
 	} from '$lib/api/endpoints/files';
 	import { folderZipUrl } from '$lib/api/endpoints/folders';
 	import { downloadUrlPayload } from '$lib/utils/downloadUrl';
+	import { shouldUseChunkedDownload } from '$lib/api/endpoints/chunkedDownload';
+	import { downloadSingleFile } from '$lib/utils/fileDownload';
 	import { UploadSpeedTracker } from '$lib/utils/uploadSpeed';
 	import {
 		instantUploadOwned,
@@ -872,7 +874,6 @@
 				};
 				const report = (f: number) => {
 					if (!Number.isNaN(f)) {
-						if (f === 0) speed.resetFile(i);
 						const updated = Math.min(1, f);
 						progressSum += updated - frac[i];
 						frac[i] = updated;
@@ -1387,21 +1388,25 @@
 		}
 		if (fileIds.length === 0 && folderIds.length === 0) return;
 
-		// Single file, no folders → direct download (preserves the real name).
+		// Single file, no folders → resumable 3-lane download when >= 100 MiB (with native fallback).
 		if (fileIds.length === 1 && folderIds.length === 0) {
 			const file = listing.files.find((f) => f.id === fileIds[0]);
-			if (file) {
-				const a = document.createElement('a');
-				a.href = fileDownloadUrl(file.id);
-				a.download = file.name;
-				document.body.appendChild(a);
-				a.click();
-				a.remove();
-			}
+			if (file) void downloadSingleFile(file);
 			return;
 		}
 
 		const zipName = batchZipName();
+		// Prefer streaming GET anchor over `res.blob()` so multi-GB ZIPs stream straight
+		// to disk without buffering the entire archive in tab RAM.
+		if (fileIds.length + folderIds.length <= 50) {
+			const a = document.createElement('a');
+			a.href = batchDownloadUrl(fileIds, folderIds);
+			a.download = zipName;
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			return;
+		}
 		try {
 			const res = await apiFetch('/api/batch/download', {
 				method: 'POST',
@@ -2024,16 +2029,29 @@
 					}
 				});
 			}
-			entries.push({
-				key: 'download',
-				label: t('common.download', 'Download'),
-				icon: 'download',
-				testid: 'files-ctx-download-item',
-				// Native download — the browser performs it from the href;
-				// `onselect` only dismisses the menu.
-				href: fileDownloadUrl(tg.id),
-				onselect: closeContext
-			});
+			entries.push(
+				file && shouldUseChunkedDownload(file.size)
+					? {
+							key: 'download',
+							label: t('common.download', 'Download'),
+							icon: 'download',
+							testid: 'files-ctx-download-item',
+							onselect: () => {
+								closeContext();
+								void downloadSingleFile(file);
+							}
+						}
+					: {
+							key: 'download',
+							label: t('common.download', 'Download'),
+							icon: 'download',
+							testid: 'files-ctx-download-item',
+							// Native download — the browser performs it from the href;
+							// `onselect` only dismisses the menu.
+							href: fileDownloadUrl(tg.id),
+							onselect: closeContext
+						}
+			);
 			entries.push({
 				key: 'open-parent',
 				label: t('files.open_parent', 'Open parent folder'),

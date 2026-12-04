@@ -163,6 +163,25 @@ describe('tryDeltaUpload (delta worker)', () => {
 		expect(onStatus.mock.calls.map((c) => c[0])).toEqual(['waiting_network', 'uploading']);
 		expect(onBytes).toHaveBeenCalledWith(256, 128);
 	});
+
+	it('never falls back to direct /api/files/upload (413) for files > 90 MiB', async () => {
+		const huge = new File(['x'], 'huge.zip');
+		Object.defineProperty(huge, 'size', { value: 95 * 1024 * 1024 });
+
+		// Even on worker fallback or HTTP 500 done, multi-GB files must settle
+		// as `{ ok: false }` instead of `null` (which triggers 413 POST).
+		const p1 = tryDeltaUpload(huge, 'folder');
+		await Promise.resolve();
+		lastWorker!.emit({ type: 'fallback', reason: 'retry failed' });
+		const r1 = await p1;
+		expect(r1).toMatchObject({ ok: false, status: 500, errorMsg: 'retry failed' });
+
+		const p2 = tryDeltaUpload(huge, 'folder');
+		await Promise.resolve();
+		lastWorker!.emit({ type: 'done', status: 500, body: { message: 'boom' } });
+		const r2 = await p2;
+		expect(r2).toMatchObject({ ok: false, status: 500, errorMsg: 'boom' });
+	});
 });
 
 const fakeFile = (size: number, name = 'x.bin') => ({ size, name }) as unknown as File;

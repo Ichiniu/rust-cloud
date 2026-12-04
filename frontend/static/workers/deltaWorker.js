@@ -648,10 +648,13 @@ workerScope.onmessage = async (event) => {
             // eslint-disable-next-line no-await-in-loop -- retry loop
             let response = await resilientFetch(
                 () => ({
-                    url: `${BASE}/api/files/delta/commit?async=1`,
+                    url: `${BASE}/api/files/delta/commit`,
                     init: {
                         method: 'POST',
-                        headers: buildMutHeaders(),
+                        headers: {
+                            ...buildMutHeaders(),
+                            Prefer: 'respond-async'
+                        },
                         body: commitJson
                     }
                 }),
@@ -668,6 +671,9 @@ workerScope.onmessage = async (event) => {
                 const jobId = body.job_id;
                 log('info', `commit accepted for background verification (job=${jobId})`);
                 while (response.status === 202) {
+                    // Keep the main-thread liveness watchdog (STALL_MS = 20s)
+                    // alive while polling fast 202 responses every 2s.
+                    workerScope.postMessage({ type: 'heartbeat' });
                     // eslint-disable-next-line no-await-in-loop -- polling interval
                     await new Promise((resolve) => setTimeout(resolve, 2000));
                     // eslint-disable-next-line no-await-in-loop -- poll background commit status

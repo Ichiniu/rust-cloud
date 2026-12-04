@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { apiFetch } from '$lib/api/client';
 	import { resolve } from '$app/paths';
+	import { shouldUseChunkedDownload } from '$lib/api/endpoints/chunkedDownload';
 	import { fileDownloadUrl, fileInlineUrl } from '$lib/api/endpoints/files';
+	import { downloadSingleFile } from '$lib/utils/fileDownload';
 	import { canEditWithWopi } from '$lib/api/endpoints/wopi';
 	import type { FileItem } from '$lib/api/types';
 	import Icon from '$lib/icons/Icon.svelte';
@@ -404,6 +406,12 @@
 							href={fileDownloadUrl(file.id, shareId)}
 							download
 							rel="external"
+							onclick={(e) => {
+								if (shouldUseChunkedDownload(file.size)) {
+									e.preventDefault();
+									void downloadSingleFile(file, shareId);
+								}
+							}}
 						>
 							<Icon name="download" />
 							{t('common.download', 'Download')}
@@ -475,6 +483,12 @@
 									rel="external"
 									title={t('common.download', 'Download')}
 									aria-label={t('common.download', 'Download')}
+									onclick={(e) => {
+										if (shouldUseChunkedDownload(file.size)) {
+											e.preventDefault();
+											void downloadSingleFile(file, shareId);
+										}
+									}}
 								>
 									<Icon name="download" />
 								</a>

@@ -23,6 +23,8 @@ interface Scenario {
 	repeatConflict?: boolean;
 	failFirstPutWithNetwork?: boolean;
 	failFirstPutWith401?: boolean;
+	failFirstPutWith403?: boolean;
+	asyncCommitPolls?: number;
 }
 
 /** Run the shipped worker, substituting only WASM loading and the network.
@@ -35,7 +37,9 @@ async function runWorker({
 	putStatus = 200,
 	repeatConflict = false,
 	failFirstPutWithNetwork = false,
-	failFirstPutWith401 = false
+	failFirstPutWith401 = false,
+	failFirstPutWith403 = false,
+	asyncCommitPolls = 0
 }: Scenario = {}) {
 	const chunks = sizes.map((size, i) => [`hash-${i}`, size] as const);
 	const contents = sizes.map((size, i) => new Uint8Array(size).fill(i + 1));
@@ -65,9 +69,14 @@ async function runWorker({
 
 	// Fast timer shim when exercising retry backoff so tests stay sub-millisecond.
 	const testSetTimeout =
-		failFirstPutWithNetwork || failFirstPutWith401
+		failFirstPutWithNetwork ||
+		failFirstPutWith401 ||
+		failFirstPutWith403 ||
+		asyncCommitPolls > 0
 			? (fn: () => void) => setTimeout(fn, 1)
 			: setTimeout;
+
+	let statusPolls = 0;
 
 	// Node's VM does not resolve the browser's absolute WASM import. Replace
 	// that one expression, retaining the real loadWasm() initialization path.
@@ -110,6 +119,9 @@ async function runWorker({
 				if (failFirstPutWith401 && putAttempts === 1) {
 					return new Response(null, { status: 401 });
 				}
+				if (failFirstPutWith403 && putAttempts === 1) {
+					return new Response(null, { status: 403 });
+				}
 				const wire = init.body as Uint8Array;
 				const view = new DataView(wire.buffer, wire.byteOffset, wire.byteLength);
 				const frames: number[][] = [];
@@ -124,12 +136,23 @@ async function runWorker({
 				return new Response(null, { status: putStatus });
 			}
 			if (url.endsWith('/commit')) {
+				expect(new Headers(init.headers).get('Prefer')).toBe('respond-async');
 				commits++;
+				if (asyncCommitPolls > 0 && statusPolls === 0) {
+					return Response.json({ job_id: 'job-123', status: 'pending' }, { status: 202 });
+				}
 				if ((!initialMissing && commits === 1) || repeatConflict) {
 					return Response.json(
 						{ still_missing: recovery ?? chunks.map(([h]) => h) },
 						{ status: 409 }
 					);
+				}
+				return Response.json({}, { status: 201 });
+			}
+			if (url.endsWith('/commit/job-123')) {
+				statusPolls++;
+				if (statusPolls <= asyncCommitPolls) {
+					return Response.json({ job_id: 'job-123', status: 'pending' }, { status: 202 });
 				}
 				return Response.json({}, { status: 201 });
 			}
@@ -241,6 +264,27 @@ describe('delta worker request bounds', () => {
 		});
 		expect(messages.some((m) => m.type === 'refresh-auth')).toBe(true);
 		expect(puts.some((p) => new Headers(p.headers).get('X-CSRF-Token') === 'fresh-csrf')).toBe(true);
+		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
+	});
+
+	it('refreshes rotated CSRF token on 403 without abandoning upload', async () => {
+		const { puts, messages } = await runWorker({
+			initialMissing: true,
+			failFirstPutWith403: true
+		});
+		expect(messages.some((m) => m.type === 'refresh-auth')).toBe(true);
+		expect(puts.some((p) => new Headers(p.headers).get('X-CSRF-Token') === 'fresh-csrf')).toBe(true);
+		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
+	});
+
+	it('emits heartbeats while polling 202 background commit jobs so stall watchdog never fires', async () => {
+		const { messages, requests } = await runWorker({
+			initialMissing: true,
+			asyncCommitPolls: 3
+		});
+		const heartbeats = messages.filter((m) => m.type === 'heartbeat').length;
+		expect(heartbeats).toBeGreaterThanOrEqual(4);
+		expect(requests.filter((u) => u.endsWith('/commit/job-123'))).toHaveLength(4);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 });

@@ -245,6 +245,21 @@ async fn commit_done_response(
     (status, Json(file)).into_response()
 }
 
+fn prefers_async_commit(headers: &HeaderMap, query: &DeltaCommitQuery) -> bool {
+    let async_query = query
+        .r#async
+        .as_deref()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let async_prefer = headers
+        .get("prefer")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split([',', ';'])
+                .any(|tok| tok.trim().eq_ignore_ascii_case("respond-async"))
+        });
+    async_query || async_prefer
+}
+
 #[utoipa::path(
     post,
     path = "/api/files/delta/commit",
@@ -265,14 +280,12 @@ async fn commit_done_response(
 pub async fn delta_commit(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
+    headers: HeaderMap,
     Query(query): Query<DeltaCommitQuery>,
     Json(request): Json<DeltaCommitRequest>,
 ) -> Result<Response, AppError> {
     check_rate_limit(&state, &auth_user)?;
-    let use_async = query
-        .r#async
-        .as_deref()
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let use_async = prefers_async_commit(&headers, &query);
 
     if use_async {
         let outcome = state
@@ -329,6 +342,7 @@ pub async fn delta_commit(
         (status = 202, description = "Background verification still in progress", body = DeltaCommitJobResponse),
         (status = 400, description = "Verification failed (chunk sequence mismatch)", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Job not found or not owned by caller", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 409, description = "Chunks not claimable — upload them and retry", body = DeltaStillMissingResponse),
         (status = 429, description = "Rate limited", body = crate::interfaces::errors::ApiErrorBody),
     ),
     security(("bearerAuth" = [])),
@@ -358,6 +372,11 @@ pub async fn delta_commit_status(
         DeltaCommitJobOutcome::Done { file, created } => {
             commit_done_response(&state, auth_user.id, file, created).await
         }
+        DeltaCommitJobOutcome::StillMissing(still_missing) => (
+            StatusCode::CONFLICT,
+            Json(DeltaStillMissingResponse { still_missing }),
+        )
+            .into_response(),
     })
 }
 
@@ -566,5 +585,26 @@ mod tests {
         let frames = collect(Body::from(wire), usize::MAX).await.unwrap();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].len(), CDC_MAX_CHUNK);
+    }
+
+    #[test]
+    fn prefers_async_commit_recognizes_query_and_prefer_header() {
+        let empty_headers = HeaderMap::new();
+        assert!(!prefers_async_commit(
+            &empty_headers,
+            &DeltaCommitQuery::default()
+        ));
+        assert!(prefers_async_commit(
+            &empty_headers,
+            &DeltaCommitQuery {
+                r#async: Some("1".to_string())
+            }
+        ));
+        let mut prefer_headers = HeaderMap::new();
+        prefer_headers.insert("prefer", "handling=lenient, respond-async".parse().unwrap());
+        assert!(prefers_async_commit(
+            &prefer_headers,
+            &DeltaCommitQuery::default()
+        ));
     }
 }

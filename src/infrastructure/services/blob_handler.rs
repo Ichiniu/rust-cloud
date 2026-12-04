@@ -833,14 +833,15 @@ impl BlobHandler {
     }
 
     /// See the `manifest_cache` field docs. Weight ≈ real heap bytes of one
-    /// entry; 32 MiB cap ≈ tens of thousands of typical (sub-1 GB) files.
+    /// entry; 128 MiB cap ensures even 80 GB manifests (~26–48 MiB) stay cached
+    /// across parallel Range downloads instead of thrashing PostgreSQL.
     fn build_manifest_cache() -> moka::future::Cache<String, Arc<ChunkManifest>> {
         moka::future::Cache::builder()
             .weigher(|key: &String, value: &Arc<ChunkManifest>| {
                 (key.len() + value.chunk_hashes.len() * 80 + 64) as u32
             })
-            .max_capacity(32 * 1024 * 1024)
-            .time_to_live(std::time::Duration::from_secs(60))
+            .max_capacity(128 * 1024 * 1024)
+            .time_to_live(std::time::Duration::from_secs(300))
             .build()
     }
 
@@ -1789,6 +1790,16 @@ impl BlobHandler {
         content_type: Option<String>,
         distinct_held: &[String],
     ) -> Result<DedupResultDto, DomainError> {
+        // Large manifests (e.g. 17–80 GB = 62k–328k chunks) update the GIN
+        // index on `chunk_hashes` in one INSERT, which can exceed the primary
+        // pool's 30 s `statement_timeout` on HDD storage. Route them through the
+        // unbounded `maintenance_pool` (`statement_timeout = 0`).
+        let pool = if chunk_hashes.len() > 2048 {
+            self.maintenance_pool.as_ref()
+        } else {
+            self.pool.as_ref()
+        };
+        let chunk_sizes_i64: Vec<i64> = chunk_sizes.iter().map(|s| *s as i64).collect();
         // A bounded retry covers the rare interleaving where the manifest
         // that beat our INSERT is deleted again before our ref bump lands.
         for _ in 0..3 {
@@ -1800,11 +1811,11 @@ impl BlobHandler {
             )
             .bind(file_hash)
             .bind(chunk_hashes)
-            .bind(chunk_sizes.iter().map(|s| *s as i64).collect::<Vec<_>>())
+            .bind(&chunk_sizes_i64)
             .bind(total_size as i64)
             .bind(chunk_hashes.len() as i32)
             .bind(&content_type)
-            .execute(self.pool.as_ref())
+            .execute(pool)
             .await
             .map_err(|e| {
                 DomainError::internal_error("Dedup", format!("Failed to insert manifest: {}", e))
@@ -1839,9 +1850,8 @@ impl BlobHandler {
             // The manifest already exists — either this exact content was
             // stored before or an identical concurrent upload just won the
             // race. Bump ITS ref_count, then hand back the held references.
-            if let Some(existing_size) = self.bump_manifest_if_exists(file_hash).await? {
-                self.release_chunk_refs(self.pool.as_ref(), distinct_held)
-                    .await;
+            if let Some(existing_size) = self.bump_manifest_if_exists_on(pool, file_hash).await? {
+                self.release_chunk_refs(pool, distinct_held).await;
                 tracing::info!(
                     "DEDUP HIT (manifest): {} ({} bytes saved)",
                     &file_hash[..12],
@@ -1855,8 +1865,7 @@ impl BlobHandler {
             }
         }
 
-        self.release_chunk_refs(self.pool.as_ref(), distinct_held)
-            .await;
+        self.release_chunk_refs(pool, distinct_held).await;
         Err(DomainError::internal_error(
             "Dedup",
             format!("Manifest insert/bump kept racing for {file_hash}"),
@@ -2061,55 +2070,67 @@ impl BlobHandler {
         if hashes.is_empty() {
             return Ok(HashSet::new());
         }
-        sqlx::query_scalar::<_, String>(
-            "UPDATE storage.blobs b
-                SET ref_count = ref_count + 1
-              WHERE b.hash = ANY($1)
-                AND ( b.ref_count = 0
-                      OR EXISTS (
-                             SELECT 1
-                               FROM storage.files f
-                               JOIN storage.chunk_manifests m ON m.file_hash = f.blob_hash
-                              WHERE m.chunk_hashes @> ARRAY[b.hash::text]
-                                AND EXISTS (
-                                      SELECT 1 FROM storage.role_grants g
-                                       WHERE g.resource_type = 'drive'
-                                         AND g.resource_id   = f.drive_id
-                                         AND g.role IN ('owner', 'editor', 'contributor')
-                                         AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                                         AND (
-                                               (g.subject_type = 'user'  AND g.subject_id = $2)
-                                            OR (g.subject_type = 'group' AND g.subject_id IN
-                                                    (SELECT storage.caller_group_ids($2)))
-                                             )
-                                    )
-                         )
-                      OR EXISTS (
-                             SELECT 1 FROM storage.files f2
-                              WHERE f2.blob_hash = b.hash
-                                AND EXISTS (
-                                      SELECT 1 FROM storage.role_grants g
-                                       WHERE g.resource_type = 'drive'
-                                         AND g.resource_id   = f2.drive_id
-                                         AND g.role IN ('owner', 'editor', 'contributor')
-                                         AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                                         AND (
-                                               (g.subject_type = 'user'  AND g.subject_id = $2)
-                                            OR (g.subject_type = 'group' AND g.subject_id IN
-                                                    (SELECT storage.caller_group_ids($2)))
-                                             )
-                                    )
-                         ) )
-              RETURNING b.hash",
-        )
-        .bind(hashes)
-        .bind(caller_id)
-        .fetch_all(self.pool.as_ref())
-        .await
-        .map(|rows| rows.into_iter().collect())
-        .map_err(|e| {
-            DomainError::internal_error("Dedup", format!("pin_claimable_chunks query: {e}"))
-        })
+        // Batch to keep each UPDATE well inside the 30 s primary `statement_timeout`
+        // and avoid long-held row locks on 17–80 GB commits (62k–328k chunks).
+        const PIN_BATCH_SIZE: usize = 4096;
+        let pool = if hashes.len() > PIN_BATCH_SIZE {
+            self.maintenance_pool.as_ref()
+        } else {
+            self.pool.as_ref()
+        };
+        let mut pinned_all: HashSet<String> = HashSet::with_capacity(hashes.len());
+        for batch in hashes.chunks(PIN_BATCH_SIZE) {
+            let rows = sqlx::query_scalar::<_, String>(
+                "UPDATE storage.blobs b
+                    SET ref_count = ref_count + 1
+                  WHERE b.hash = ANY($1)
+                    AND ( b.ref_count = 0
+                          OR EXISTS (
+                                 SELECT 1
+                                   FROM storage.files f
+                                   JOIN storage.chunk_manifests m ON m.file_hash = f.blob_hash
+                                  WHERE m.chunk_hashes @> ARRAY[b.hash::text]
+                                    AND EXISTS (
+                                          SELECT 1 FROM storage.role_grants g
+                                           WHERE g.resource_type = 'drive'
+                                             AND g.resource_id   = f.drive_id
+                                             AND g.role IN ('owner', 'editor', 'contributor')
+                                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                             AND (
+                                                   (g.subject_type = 'user'  AND g.subject_id = $2)
+                                                OR (g.subject_type = 'group' AND g.subject_id IN
+                                                        (SELECT storage.caller_group_ids($2)))
+                                                 )
+                                        )
+                             )
+                          OR EXISTS (
+                                 SELECT 1 FROM storage.files f2
+                                  WHERE f2.blob_hash = b.hash
+                                    AND EXISTS (
+                                          SELECT 1 FROM storage.role_grants g
+                                           WHERE g.resource_type = 'drive'
+                                             AND g.resource_id   = f2.drive_id
+                                             AND g.role IN ('owner', 'editor', 'contributor')
+                                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                             AND (
+                                                   (g.subject_type = 'user'  AND g.subject_id = $2)
+                                                OR (g.subject_type = 'group' AND g.subject_id IN
+                                                        (SELECT storage.caller_group_ids($2)))
+                                                 )
+                                        )
+                             ) )
+                  RETURNING b.hash",
+            )
+            .bind(batch)
+            .bind(caller_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::internal_error("Dedup", format!("pin_claimable_chunks query: {e}"))
+            })?;
+            pinned_all.extend(rows);
+        }
+        Ok(pinned_all)
     }
 
     /// Release one reference per distinct hash — the public counterpart of
@@ -2182,7 +2203,11 @@ impl BlobHandler {
             sqlx::query(
                 "INSERT INTO storage.blobs (hash, size, ref_count, orphaned_at)
                  SELECT h, s, 0, now() FROM UNNEST($1::text[], $2::bigint[]) AS t(h, s)
-                 ON CONFLICT (hash) DO NOTHING",
+                 ON CONFLICT (hash) DO UPDATE
+                    SET orphaned_at = CASE
+                        WHEN storage.blobs.ref_count = 0 THEN now()
+                        ELSE storage.blobs.orphaned_at
+                    END",
             )
             .bind(&hashes)
             .bind(&sizes)
@@ -2259,14 +2284,18 @@ impl BlobHandler {
 
     /// Bump a manifest's ref_count if it exists; returns its total_size.
     /// Single statement — no window between the existence check and the bump.
-    async fn bump_manifest_if_exists(&self, file_hash: &str) -> Result<Option<i64>, DomainError> {
+    async fn bump_manifest_if_exists_on(
+        &self,
+        pool: &PgPool,
+        file_hash: &str,
+    ) -> Result<Option<i64>, DomainError> {
         let bumped = sqlx::query_scalar::<_, i64>(
             "UPDATE storage.chunk_manifests SET ref_count = ref_count + 1
               WHERE file_hash = $1
               RETURNING total_size",
         )
         .bind(file_hash)
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(pool)
         .await
         .map_err(|e| {
             DomainError::internal_error("Dedup", format!("Failed to bump manifest ref_count: {e}"))
@@ -4560,17 +4589,20 @@ impl BlobHandler {
         if chunk_hashes.is_empty() {
             return;
         }
-        if let Err(e) = sqlx::query(
-            "UPDATE storage.blobs
-                SET ref_count   = GREATEST(ref_count - 1, 0),
-                    orphaned_at = CASE WHEN GREATEST(ref_count - 1, 0) = 0 THEN now() ELSE orphaned_at END
-              WHERE hash = ANY($1)",
-        )
-        .bind(chunk_hashes)
-        .execute(pool)
-        .await
-        {
-            tracing::warn!("Dedup: failed to release chunk refs: {e}");
+        // Batch release so cleaning up 62k–328k chunk pins never trips `statement_timeout`.
+        for batch in chunk_hashes.chunks(4096) {
+            if let Err(e) = sqlx::query(
+                "UPDATE storage.blobs
+                    SET ref_count   = GREATEST(ref_count - 1, 0),
+                        orphaned_at = CASE WHEN GREATEST(ref_count - 1, 0) = 0 THEN now() ELSE orphaned_at END
+                  WHERE hash = ANY($1)",
+            )
+            .bind(batch)
+            .execute(pool)
+            .await
+            {
+                tracing::warn!("Dedup: failed to release chunk refs: {e}");
+            }
         }
     }
 }
