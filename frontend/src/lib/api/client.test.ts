@@ -72,6 +72,17 @@ describe('createApiFetch — 401 refresh/retry parity', () => {
 		expect(rawFetch).toHaveBeenCalledTimes(2); // original + refresh, NO retry
 	});
 
+	it('does NOT fire session-expired when refresh fails due to offline network error', async () => {
+		const rawFetch = vi
+			.fn()
+			.mockResolvedValueOnce(jsonResponse(401))
+			.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		const apiFetch = createApiFetch({ rawFetch, onSessionExpired, origin: ORIGIN });
+
+		await expect(apiFetch(`${ORIGIN}/api/files`)).rejects.toThrow(TypeError);
+		expect(onSessionExpired).not.toHaveBeenCalled();
+	});
+
 	it('deduplicates concurrent 401s into a single refresh', async () => {
 		let refreshCalls = 0;
 		const rawFetch = vi.fn(async (input: RequestInfo | URL) => {

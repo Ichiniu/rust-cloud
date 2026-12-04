@@ -121,9 +121,9 @@ export function createApiFetch(deps: ApiClientDeps): FetchFn {
 	// dep from crashing on a 403 PasswordChangeRequired — they'd just
 	// see the raw 403 flow through, which is what they already assert.
 	const onPasswordChangeRequired = deps.onPasswordChangeRequired ?? (() => {});
-	let refreshInFlight: Promise<boolean> | null = null;
+	let refreshInFlight: Promise<'ok' | 'expired' | 'network_error'> | null = null;
 
-	async function refresh(): Promise<boolean> {
+	async function refresh(): Promise<'ok' | 'expired' | 'network_error'> {
 		if (refreshInFlight) return refreshInFlight;
 		refreshInFlight = (async () => {
 			try {
@@ -146,10 +146,13 @@ export function createApiFetch(deps: ApiClientDeps): FetchFn {
 						// upstream still fires.
 						void err;
 					}
+					return 'ok';
 				}
-				return r.ok;
+				return 'expired';
 			} catch {
-				return false;
+				// A transient offline drop while refreshing must not wipe
+				// an in-progress multi-hour upload/download via /login redirect.
+				return 'network_error';
 			} finally {
 				refreshInFlight = null;
 			}
@@ -277,7 +280,10 @@ export function createApiFetch(deps: ApiClientDeps): FetchFn {
 		if (bypassesRetry(urlStr)) return response;
 
 		const refreshed = await refresh();
-		if (!refreshed) {
+		if (refreshed === 'network_error') {
+			throw new TypeError('Network error while refreshing session');
+		}
+		if (refreshed !== 'ok') {
 			// Suppress the session-expired divert while a logout POST
 			// is in flight — see `logoutInProgress` above. Without this
 			// gate the ambient 401 race cancels the pending logout and
