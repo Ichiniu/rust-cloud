@@ -24,6 +24,7 @@ interface Scenario {
 	failFirstPutWithNetwork?: boolean;
 	failFirstPutWith401?: boolean;
 	failFirstPutWith403?: boolean;
+	failFirstPutWith499?: boolean;
 	asyncCommitPolls?: number;
 }
 
@@ -39,6 +40,7 @@ async function runWorker({
 	failFirstPutWithNetwork = false,
 	failFirstPutWith401 = false,
 	failFirstPutWith403 = false,
+	failFirstPutWith499 = false,
 	asyncCommitPolls = 0
 }: Scenario = {}) {
 	const chunks = sizes.map((size, i) => [`hash-${i}`, size] as const);
@@ -72,6 +74,7 @@ async function runWorker({
 		failFirstPutWithNetwork ||
 		failFirstPutWith401 ||
 		failFirstPutWith403 ||
+		failFirstPutWith499 ||
 		asyncCommitPolls > 0
 			? (fn: () => void) => setTimeout(fn, 1)
 			: setTimeout;
@@ -121,6 +124,9 @@ async function runWorker({
 				}
 				if (failFirstPutWith403 && putAttempts === 1) {
 					return new Response(null, { status: 403 });
+				}
+				if (failFirstPutWith499 && putAttempts === 1) {
+					return new Response(null, { status: 499 });
 				}
 				const wire = init.body as Uint8Array;
 				const view = new DataView(wire.buffer, wire.byteOffset, wire.byteLength);
@@ -285,6 +291,15 @@ describe('delta worker request bounds', () => {
 		const heartbeats = messages.filter((m) => m.type === 'heartbeat').length;
 		expect(heartbeats).toBeGreaterThanOrEqual(4);
 		expect(requests.filter((u) => u.endsWith('/commit/job-123'))).toHaveLength(4);
+		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
+	});
+
+	it('retries transient HTTP 499 proxy disconnects without failing upload', async () => {
+		const { puts, messages } = await runWorker({
+			initialMissing: true,
+			failFirstPutWith499: true
+		});
+		expect(puts).toHaveLength(3);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 });

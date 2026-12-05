@@ -52,8 +52,8 @@ const CHUNK_PUT_MAX_RETRIES = 5;
 
 /** Maximum time (ms) a single request waits for network recovery before giving up (12 hours). */
 const MAX_NETWORK_WAIT_MS = 12 * 60 * 60 * 1000;
-/** HTTP status codes indicating gateway/network blips (shows waiting_network status). */
-const TRANSIENT_HTTP_STATUSES = new Set([408, 502, 503, 504, 520, 521, 522, 523, 524]);
+/** HTTP status codes indicating gateway/network/proxy blips (shows waiting_network status). */
+const TRANSIENT_HTTP_STATUSES = new Set([408, 499, 502, 503, 504, 520, 521, 522, 523, 524]);
 
 /**
  * Typed view of the dedicated-worker global scope (jsconfig targets the

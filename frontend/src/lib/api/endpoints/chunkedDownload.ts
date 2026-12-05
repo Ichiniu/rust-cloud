@@ -25,7 +25,7 @@ const DOWNLOAD_CONCURRENCY = 3;
 const MAX_BUFFERED_CHUNKS = 6;
 /** Maximum offline/transient wait per chunk before failing (12 hours). */
 const MAX_NETWORK_WAIT_MS = 12 * 60 * 60 * 1000;
-const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+const RETRYABLE_STATUSES = new Set([408, 429, 499, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
 
 interface SaveFileWritable {
 	write(data: Uint8Array): Promise<void>;

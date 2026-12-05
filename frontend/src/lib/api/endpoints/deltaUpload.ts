@@ -42,7 +42,7 @@ export const DELTA_UPLOAD_MIN_SIZE = 8 * 1024 * 1024;
  *  instead of throwing multi-GB payloads at `/api/files/upload`. */
 const DIRECT_UPLOAD_FALLBACK_MAX_BYTES = 90 * 1024 * 1024;
 
-const WORKER_CACHE_BUSTER = '20261204';
+const WORKER_CACHE_BUSTER = '20261205';
 const DELTA_WORKER_URL = `${base}/workers/deltaWorker.js?v=${WORKER_CACHE_BUSTER}`;
 const DELTA_TIMEOUT_BASE_MS = 120_000;
 const DELTA_TIMEOUT_PER_GB_MS = 600_000;
