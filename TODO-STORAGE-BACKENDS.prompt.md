@@ -29,18 +29,18 @@
 
 ### Key files
 
-| File | Role |
-|------|------|
-| `src/application/ports/dedup_ports.rs` | `DedupPort` trait — 12 methods, the hexagonal port |
-| `src/infrastructure/services/dedup_service.rs` | `DedupService` struct — sole implementation of `DedupPort` |
-| `src/common/di.rs` | `AppServiceFactory` — DI composition root, builds `DedupService` |
-| `src/common/config.rs` | `StorageConfig`, `AppConfig` — env var loading |
-| `src/interfaces/api/handlers/admin_handler.rs` | Admin API handlers (OIDC pattern to follow) |
-| `src/application/services/admin_settings_service.rs` | `AdminSettingsService` — runtime settings with env override |
-| `src/domain/repositories/settings_repository.rs` | `SettingsRepository` trait |
-| `src/infrastructure/repositories/pg/settings_pg_repository.rs` | PostgreSQL settings impl |
-| `static/admin.html` | Admin panel HTML (3 tabs: Dashboard, Users, OIDC) |
-| `static/js/views/admin/admin.js` | Admin panel JS logic |
+| File                                                           | Role                                                             |
+| -------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `src/application/ports/dedup_ports.rs`                         | `DedupPort` trait — 12 methods, the hexagonal port               |
+| `src/infrastructure/services/dedup_service.rs`                 | `DedupService` struct — sole implementation of `DedupPort`       |
+| `src/common/di.rs`                                             | `AppServiceFactory` — DI composition root, builds `DedupService` |
+| `src/common/config.rs`                                         | `StorageConfig`, `AppConfig` — env var loading                   |
+| `src/interfaces/api/handlers/admin_handler.rs`                 | Admin API handlers (OIDC pattern to follow)                      |
+| `src/application/services/admin_settings_service.rs`           | `AdminSettingsService` — runtime settings with env override      |
+| `src/domain/repositories/settings_repository.rs`               | `SettingsRepository` trait                                       |
+| `src/infrastructure/repositories/pg/settings_pg_repository.rs` | PostgreSQL settings impl                                         |
+| `static/admin.html`                                            | Admin panel HTML (3 tabs: Dashboard, Users, OIDC)                |
+| `static/js/views/admin/admin.js`                               | Admin panel JS logic                                             |
 
 ### DedupService filesystem operations (candidates for extraction)
 
@@ -160,19 +160,20 @@ pub struct LocalBlobBackend {
 
 Methods to implement from the trait, mapping from current DedupService code:
 
-| Trait method | Source in DedupService | Key logic |
-|---|---|---|
-| `initialize()` | `DedupService::initialize()` lines 115-154 | Create `.blobs/`, `.dedup_temp/`, 256 prefix dirs |
-| `put_blob()` | `DedupService::store_from_file()` lines 196-253 | `fs::try_exists` → `fs::rename` (EXDEV fallback `fs::copy`) → cleanup source |
-| `get_blob_stream()` | `DedupService::read_blob_stream()` lines 306-323 | `File::open` → `ReaderStream::with_capacity(256KB)` |
-| `get_blob_range_stream()` | `DedupService::read_blob_range_stream()` lines 325-353 | `File::open` → `seek` → `take` → `ReaderStream` |
-| `delete_blob()` | `DedupService::remove_reference()` line ~469 | `fs::remove_file` |
-| `blob_exists()` | New (was inline `fs::try_exists`) | `fs::try_exists(blob_path)` |
-| `blob_size()` | `DedupService::blob_size()` lines 355-369 | `fs::metadata().len()` |
-| `health_check()` | New | Check blob_root is writable, return disk available via `statvfs` |
-| `backend_type()` | New | Return `"local"` |
+| Trait method              | Source in DedupService                                 | Key logic                                                                    |
+| ------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `initialize()`            | `DedupService::initialize()` lines 115-154             | Create `.blobs/`, `.dedup_temp/`, 256 prefix dirs                            |
+| `put_blob()`              | `DedupService::store_from_file()` lines 196-253        | `fs::try_exists` → `fs::rename` (EXDEV fallback `fs::copy`) → cleanup source |
+| `get_blob_stream()`       | `DedupService::read_blob_stream()` lines 306-323       | `File::open` → `ReaderStream::with_capacity(256KB)`                          |
+| `get_blob_range_stream()` | `DedupService::read_blob_range_stream()` lines 325-353 | `File::open` → `seek` → `take` → `ReaderStream`                              |
+| `delete_blob()`           | `DedupService::remove_reference()` line ~469           | `fs::remove_file`                                                            |
+| `blob_exists()`           | New (was inline `fs::try_exists`)                      | `fs::try_exists(blob_path)`                                                  |
+| `blob_size()`             | `DedupService::blob_size()` lines 355-369              | `fs::metadata().len()`                                                       |
+| `health_check()`          | New                                                    | Check blob_root is writable, return disk available via `statvfs`             |
+| `backend_type()`          | New                                                    | Return `"local"`                                                             |
 
 Also add a public helper:
+
 ```rust
 pub fn blob_path(&self, hash: &str) -> PathBuf {
     let prefix = &hash[..2];
@@ -187,15 +188,17 @@ Register in `src/infrastructure/services/mod.rs`.
 **File**: `src/infrastructure/services/dedup_service.rs` (MODIFY)
 
 Changes:
+
 1. Add field: `backend: Arc<dyn BlobStorageBackend>`
 2. Remove fields: `blob_root: PathBuf`, `temp_root: PathBuf` (moved to `LocalBlobBackend`)
 3. Update constructor to accept `Arc<dyn BlobStorageBackend>` instead of `storage_root: &Path`
 4. Replace all direct `tokio::fs` calls with `self.backend.*` calls
 5. Keep `blob_path()` in DedupPort as a delegation: `self.backend.blob_path()` — BUT since `blob_path()` returns `PathBuf` and is used by thumbnails/caching services, consider adding it to the backend trait OR keeping a separate method. For S3 backends, this should return a virtual path or the method should be deprecated in favor of streaming.
 
-**Critical**: `hash_file()` stays in `DedupService` (BLAKE3 hashing is NOT a backend concern — it always runs on local temp files before upload).
+    **Critical**: `hash_file()` stays in `DedupService` (BLAKE3 hashing is NOT a backend concern — it always runs on local temp files before upload).
 
-**Critical**: The write-first strategy is preserved:
+    **Critical**: The write-first strategy is preserved:
+
 ```
 1. hash_file() on local temp file
 2. self.backend.put_blob(hash, temp_path)    ← backend moves/uploads
@@ -203,6 +206,7 @@ Changes:
 ```
 
 **Critical**: `remove_reference()` flow preserved:
+
 ```
 1. BEGIN TX → SELECT FOR UPDATE → check ref_count
 2. If ref_count == 1 → DELETE FROM storage.blobs → COMMIT
@@ -214,6 +218,7 @@ Changes:
 **File**: `src/infrastructure/services/s3_blob_backend.rs` (NEW)
 
 **Dependency to add to `Cargo.toml`**:
+
 ```toml
 aws-sdk-s3 = "1"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
@@ -233,17 +238,17 @@ pub struct S3BlobBackend {
 
 Method mapping:
 
-| Trait method | S3 operation |
-|---|---|
-| `initialize()` | `head_bucket()` to verify bucket exists + permissions |
-| `put_blob()` | `put_object()` with `Body::from_path(source_path)`. Check existence with `head_object()` first for idempotency |
-| `get_blob_stream()` | `get_object()` → `.body.into_async_read()` → `ReaderStream` |
-| `get_blob_range_stream()` | `get_object().range(format!("bytes={start}-{end}"))` → stream |
-| `delete_blob()` | `delete_object()` (already idempotent in S3) |
-| `blob_exists()` | `head_object()` — 200 = true, 404 = false |
-| `blob_size()` | `head_object()` → `.content_length()` |
-| `health_check()` | `head_bucket()` + `list_objects_v2(max_keys=1)` |
-| `backend_type()` | Return `"s3"` |
+| Trait method              | S3 operation                                                                                                   |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `initialize()`            | `head_bucket()` to verify bucket exists + permissions                                                          |
+| `put_blob()`              | `put_object()` with `Body::from_path(source_path)`. Check existence with `head_object()` first for idempotency |
+| `get_blob_stream()`       | `get_object()` → `.body.into_async_read()` → `ReaderStream`                                                    |
+| `get_blob_range_stream()` | `get_object().range(format!("bytes={start}-{end}"))` → stream                                                  |
+| `delete_blob()`           | `delete_object()` (already idempotent in S3)                                                                   |
+| `blob_exists()`           | `head_object()` — 200 = true, 404 = false                                                                      |
+| `blob_size()`             | `head_object()` → `.content_length()`                                                                          |
+| `health_check()`          | `head_bucket()` + `list_objects_v2(max_keys=1)`                                                                |
+| `backend_type()`          | Return `"s3"`                                                                                                  |
 
 **S3 Client construction**: Must support custom endpoints for non-AWS providers:
 
@@ -309,6 +314,7 @@ pub struct StorageConfig {
 ```
 
 **Env var loading** in `AppConfig::from_env()`:
+
 ```
 OXICLOUD_STORAGE_BACKEND     → "local" | "s3" (default: "local")
 OXICLOUD_S3_ENDPOINT_URL     → Optional custom endpoint
@@ -350,10 +356,12 @@ let dedup_service = Arc::new(DedupService::new(
 ### Task 1.7: Handle `blob_path()` deprecation path
 
 The `DedupPort::blob_path()` method returns a `PathBuf` and is used by:
+
 - Thumbnail generation service (needs local file access)
 - File content caching (moka cache)
 
 For S3 backends, `blob_path()` has no meaning. Solutions:
+
 1. **For thumbnails**: Change thumbnail service to accept a `Stream` instead of a `PathBuf`, OR download to a temp file first
 2. **For caching**: Cache already works with streams
 3. Keep `blob_path()` on `DedupPort` but make it return `Option<PathBuf>` (None for remote backends) — consumers must handle the None case
@@ -396,13 +404,13 @@ pub struct StorageSettingsService {
 
 **Methods** (follow OIDC pattern):
 
-| Method | Purpose |
-|---|---|
-| `get_storage_settings()` | Load from DB (category: `"storage"`), mask secrets, mark env overrides |
-| `save_storage_settings(dto, user_id)` | Upsert each field to `admin_settings`, mark secrets with `is_secret: true` |
-| `test_storage_connection(dto)` | Build temporary backend from DTO config, call `health_check()`, return result |
-| `load_effective_storage_config()` | Merge: DB settings + env var overrides + defaults |
-| `get_env_overrides()` | Return list of `OXICLOUD_S3_*` / `OXICLOUD_STORAGE_*` env vars that are set |
+| Method                                | Purpose                                                                       |
+| ------------------------------------- | ----------------------------------------------------------------------------- |
+| `get_storage_settings()`              | Load from DB (category: `"storage"`), mask secrets, mark env overrides        |
+| `save_storage_settings(dto, user_id)` | Upsert each field to `admin_settings`, mark secrets with `is_secret: true`    |
+| `test_storage_connection(dto)`        | Build temporary backend from DTO config, call `health_check()`, return result |
+| `load_effective_storage_config()`     | Merge: DB settings + env var overrides + defaults                             |
+| `get_env_overrides()`                 | Return list of `OXICLOUD_S3_*` / `OXICLOUD_STORAGE_*` env vars that are set   |
 
 **DB keys** (category: `"storage"`):
 
@@ -430,11 +438,11 @@ Add to `admin_routes()`:
 
 **Handler implementations** (follow OIDC handlers exactly):
 
-| Handler | Method | Body | Response |
-|---|---|---|---|
-| `get_storage_settings` | GET | — | `StorageSettingsDto` (secrets masked, env_overrides listed) |
-| `save_storage_settings` | PUT | `SaveStorageSettingsDto` | `{ "message": "Storage settings saved" }` |
-| `test_storage_connection` | POST | `TestStorageConnectionDto` | `StorageTestResultDto { connected, message, available_bytes }` |
+| Handler                   | Method | Body                       | Response                                                       |
+| ------------------------- | ------ | -------------------------- | -------------------------------------------------------------- |
+| `get_storage_settings`    | GET    | —                          | `StorageSettingsDto` (secrets masked, env_overrides listed)    |
+| `save_storage_settings`   | PUT    | `SaveStorageSettingsDto`   | `{ "message": "Storage settings saved" }`                      |
+| `test_storage_connection` | POST   | `TestStorageConnectionDto` | `StorageTestResultDto { connected, message, available_bytes }` |
 
 **DTOs** (add to `src/application/dtos/`):
 
@@ -501,7 +509,8 @@ Add a 4th tab button after the OIDC tab:
 
 ```html
 <button class="admin-tab" id="tab-btn-storage">
-    <i class="fas fa-database"></i> <span data-i18n="admin.tab_storage">Storage</span>
+  <i class="fas fa-database"></i>
+  <span data-i18n="admin.tab_storage">Storage</span>
 </button>
 ```
 
@@ -533,17 +542,38 @@ Follow OIDC tab patterns:
 ```javascript
 // Provider presets
 const STORAGE_PRESETS = {
-    'aws':           { endpoint: '',                                  region: 'us-east-1',    pathStyle: false },
-    'backblaze':     { endpoint: 's3.{region}.backblazeb2.com',       region: 'us-west-004',  pathStyle: false },
-    'cloudflare-r2': { endpoint: '{accountId}.r2.cloudflarestorage.com', region: 'auto',      pathStyle: true  },
-    'minio':         { endpoint: 'http://localhost:9000',             region: 'us-east-1',    pathStyle: true  },
-    'digitalocean':  { endpoint: '{region}.digitaloceanspaces.com',   region: 'nyc3',         pathStyle: false },
-    'wasabi':        { endpoint: 's3.{region}.wasabisys.com',         region: 'us-east-1',    pathStyle: false },
-    'custom':        { endpoint: '',                                  region: '',             pathStyle: false },
+  aws: { endpoint: "", region: "us-east-1", pathStyle: false },
+  backblaze: {
+    endpoint: "s3.{region}.backblazeb2.com",
+    region: "us-west-004",
+    pathStyle: false,
+  },
+  "cloudflare-r2": {
+    endpoint: "{accountId}.r2.cloudflarestorage.com",
+    region: "auto",
+    pathStyle: true,
+  },
+  minio: {
+    endpoint: "http://localhost:9000",
+    region: "us-east-1",
+    pathStyle: true,
+  },
+  digitalocean: {
+    endpoint: "{region}.digitaloceanspaces.com",
+    region: "nyc3",
+    pathStyle: false,
+  },
+  wasabi: {
+    endpoint: "s3.{region}.wasabisys.com",
+    region: "us-east-1",
+    pathStyle: false,
+  },
+  custom: { endpoint: "", region: "", pathStyle: false },
 };
 ```
 
 Functions:
+
 - `loadStorage()` — `GET /api/admin/settings/storage` → populate form
 - `saveStorage()` — Collect form → `PUT /api/admin/settings/storage`
 - `testStorageConnection()` — Collect form → `POST /api/admin/settings/storage/test` → show result
@@ -555,6 +585,7 @@ Functions:
 **Files**: `static/locales/*.json` (MODIFY at minimum `en.json` and `es.json`)
 
 Add translation keys for all new UI labels:
+
 ```
 admin.tab_storage
 admin.storage_backend
@@ -585,6 +616,7 @@ admin.storage_migration_coming_soon
 **File**: `static/css/admin.css` (MODIFY)
 
 Add styles for:
+
 - `.storage-backend-selector` — Radio button group
 - `.storage-provider-presets` — Dropdown styling
 - `.storage-form` — Form fields (reuse existing OIDC form patterns)
@@ -629,14 +661,14 @@ pub enum MigrationStatus {
 
 **Behavior**:
 
-| Operation | During Migration |
-|---|---|
-| `put_blob()` | Write to **target** only |
-| `get_blob_stream()` | Try **target** first → fallback to **source** (+ schedule lazy copy) |
-| `get_blob_range_stream()` | Same fallback strategy |
-| `delete_blob()` | Delete from **both** (best-effort on source) |
-| `blob_exists()` | Check **target** first, then **source** |
-| `blob_size()` | Check **target** first, then **source** |
+| Operation                 | During Migration                                                     |
+| ------------------------- | -------------------------------------------------------------------- |
+| `put_blob()`              | Write to **target** only                                             |
+| `get_blob_stream()`       | Try **target** first → fallback to **source** (+ schedule lazy copy) |
+| `get_blob_range_stream()` | Same fallback strategy                                               |
+| `delete_blob()`           | Delete from **both** (best-effort on source)                         |
+| `blob_exists()`           | Check **target** first, then **source**                              |
+| `blob_size()`             | Check **target** first, then **source**                              |
 
 ### Task 3.2: Background migration job
 
@@ -654,6 +686,7 @@ pub async fn run_migration(
 ```
 
 **Algorithm**:
+
 1. Query `SELECT hash, size FROM storage.blobs ORDER BY hash` with streaming cursor
 2. For each blob hash:
    a. Check if already exists in target (`target.blob_exists(hash)`)
@@ -677,12 +710,12 @@ Add to `admin_routes()`:
 .route("/storage/migration/complete", post(complete_migration))
 ```
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /migration` | Return `MigrationState` (status, progress, ETA) |
-| `POST /migration/start` | Begin background migration from current → configured backend |
-| `POST /migration/pause` | Pause the background job |
-| `POST /migration/resume` | Resume paused migration |
+| Endpoint                   | Purpose                                                      |
+| -------------------------- | ------------------------------------------------------------ |
+| `GET /migration`           | Return `MigrationState` (status, progress, ETA)              |
+| `POST /migration/start`    | Begin background migration from current → configured backend |
+| `POST /migration/pause`    | Pause the background job                                     |
+| `POST /migration/resume`   | Resume paused migration                                      |
 | `POST /migration/complete` | Finalize: switch primary backend, optionally clean up source |
 
 ### Task 3.4: Migration UI in admin panel
@@ -700,6 +733,7 @@ In the Storage tab's Migration section:
 ### Task 3.5: Integrity verification post-migration
 
 After migration completes (before `complete_migration`):
+
 1. Run `verify_integrity()` against the target backend
 2. Compare blob count in PG vs target backend
 3. Sample-verify N random blobs (download + BLAKE3 hash check)
@@ -731,12 +765,14 @@ struct CacheEntry {
 ```
 
 **Behavior**:
+
 - **Reads**: Check local cache first → cache hit returns local file stream → cache miss downloads from inner backend, writes to cache, returns stream
 - **Writes**: `put_blob()` writes to inner backend AND local cache simultaneously
 - **Eviction**: LRU eviction when `current_size` exceeds `max_cache_bytes`
 - **Startup**: Scan cache directory to rebuild index
 
 **Configuration** (admin panel):
+
 ```
 storage.cache.enabled          → "true" | "false"
 storage.cache.max_size_bytes   → u64 (default: 50 GB)
@@ -744,6 +780,7 @@ storage.cache.path             → PathBuf (default: "{storage_root}/.cache")
 ```
 
 **Env vars**:
+
 ```
 OXICLOUD_STORAGE_CACHE_ENABLED=true
 OXICLOUD_STORAGE_CACHE_MAX_SIZE=53687091200    # 50 GB
@@ -766,12 +803,14 @@ pub struct EncryptedBlobBackend {
 **Dependency**: Add `aes-gcm = "0.10"` to Cargo.toml.
 
 **Behavior**:
+
 - `put_blob()`: Read source → encrypt with AES-256-GCM (random 96-bit nonce prepended) → write encrypted to temp → `inner.put_blob(hash, encrypted_temp)`
 - `get_blob_stream()`: `inner.get_blob_stream()` → decrypt stream → return plaintext stream
 - **CRITICAL**: BLAKE3 hash is computed on the PLAINTEXT (before encryption), so dedup still works across encrypted backends
 - **Nonce storage**: Prepend 12-byte nonce to each encrypted blob (total overhead: 28 bytes per blob — 12 nonce + 16 GCM tag)
 
 **Configuration** (admin panel):
+
 ```
 storage.encryption.enabled     → "true" | "false"
 storage.encryption.key         → base64-encoded 32-byte key (is_secret: true)
@@ -788,11 +827,13 @@ storage.encryption.key         → base64-encoded 32-byte key (is_secret: true)
 **Dependency**: `azure_storage_blobs = "0.21"`, `azure_storage = "0.21"`
 
 Same `BlobStorageBackend` trait implementation targeting Azure Blob Storage:
+
 - Container = bucket equivalent
 - Blob key scheme: `{prefix}/{hash}.blob` (same as S3/local)
 - Authentication: Account Name + Account Key OR SAS token
 
 **Configuration**:
+
 ```
 OXICLOUD_AZURE_ACCOUNT_NAME
 OXICLOUD_AZURE_ACCOUNT_KEY
@@ -805,11 +846,13 @@ OXICLOUD_AZURE_SAS_TOKEN         # alternative auth
 Apply to all remote backends (S3, Azure):
 
 **Throttling**:
+
 - Configurable upload/download bandwidth limit per-backend
 - Implemented via `tokio::time::sleep` between chunks
 - Admin configurable: `storage.s3.max_upload_bandwidth`, `storage.s3.max_download_bandwidth`
 
 **Retry policy** (exponential backoff):
+
 ```rust
 pub struct RetryPolicy {
     pub max_retries: u32,           // default: 3
@@ -874,6 +917,7 @@ let dedup_service = Arc::new(DedupService::new(backend, pool, maintenance_pool))
 ```
 
 This decorator pattern means each feature (encryption, caching, migration) is:
+
 - Independently testable
 - Independently toggleable
 - Zero overhead when disabled

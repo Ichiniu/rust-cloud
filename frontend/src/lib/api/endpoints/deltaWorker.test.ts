@@ -176,8 +176,10 @@ describe('delta worker request bounds', () => {
 		'accounts for frame headers during initialMissing=%s uploads',
 		async (initialMissing) => {
 			const { puts, messages, contents, commits, requests } = await runWorker({ initialMissing });
-			expect(puts.map((p) => p.bytes)).toEqual([16, 16, 8]);
-			expect(puts.flatMap((p) => p.frames)).toEqual(contents.map((c) => Array.from(c)));
+			// Independent PUTs may finish in any order. The commit manifest sets file order.
+			expect(puts.map((p) => p.bytes).sort((a, b) => a - b)).toEqual([8, 16, 16]);
+			const frames = puts.flatMap((p) => p.frames).sort((a, b) => a[0] - b[0]);
+			expect(frames).toEqual(contents.map((c) => Array.from(c)));
 			expect(puts.every((p) => p.url === '/cloud/api/files/delta/chunks')).toBe(true);
 			expect(puts.every((p) => new Headers(p.headers).get('X-CSRF-Token') === 'csrf')).toBe(true);
 			expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
@@ -269,7 +271,9 @@ describe('delta worker request bounds', () => {
 			failFirstPutWith401: true
 		});
 		expect(messages.some((m) => m.type === 'refresh-auth')).toBe(true);
-		expect(puts.some((p) => new Headers(p.headers).get('X-CSRF-Token') === 'fresh-csrf')).toBe(true);
+		expect(puts.some((p) => new Headers(p.headers).get('X-CSRF-Token') === 'fresh-csrf')).toBe(
+			true
+		);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 
@@ -279,7 +283,9 @@ describe('delta worker request bounds', () => {
 			failFirstPutWith403: true
 		});
 		expect(messages.some((m) => m.type === 'refresh-auth')).toBe(true);
-		expect(puts.some((p) => new Headers(p.headers).get('X-CSRF-Token') === 'fresh-csrf')).toBe(true);
+		expect(puts.some((p) => new Headers(p.headers).get('X-CSRF-Token') === 'fresh-csrf')).toBe(
+			true
+		);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 

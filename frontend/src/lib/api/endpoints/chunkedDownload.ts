@@ -71,10 +71,18 @@ export function canUseChunkedDownload(): boolean {
 
 /** True when the file is large enough to benefit from resumable 3-lane Range download. */
 export function shouldUseChunkedDownload(sizeBytes: number | undefined | null): boolean {
-	return typeof sizeBytes === 'number' && sizeBytes >= CHUNKED_DOWNLOAD_MIN_SIZE && canUseChunkedDownload();
+	return (
+		typeof sizeBytes === 'number' &&
+		sizeBytes >= CHUNKED_DOWNLOAD_MIN_SIZE &&
+		canUseChunkedDownload()
+	);
 }
 
-function waitForOnlineOrDelay(attempt: number, signal?: AbortSignal, baseDelayMs = 2_000): Promise<void> {
+function waitForOnlineOrDelay(
+	attempt: number,
+	signal?: AbortSignal,
+	baseDelayMs = 2_000
+): Promise<void> {
 	const delayMs = Math.min(15_000, baseDelayMs * 2 ** Math.min(attempt, 3));
 	return new Promise((resolve) => {
 		if (signal?.aborted) {
@@ -97,7 +105,11 @@ function waitForOnlineOrDelay(attempt: number, signal?: AbortSignal, baseDelayMs
 		};
 		const onAbort = () => done();
 		timer = setTimeout(done, delayMs);
-		if (typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+		if (
+			typeof window !== 'undefined' &&
+			typeof navigator !== 'undefined' &&
+			navigator.onLine === false
+		) {
 			window.addEventListener('online', onOnline, { once: true });
 		}
 		signal?.addEventListener('abort', onAbort, { once: true });
@@ -137,7 +149,10 @@ export async function tryChunkedDownload(
 	} catch (err) {
 		const name = (err as { name?: string } | null)?.name;
 		if (name === 'AbortError') return 'cancelled';
-		downloadLog.warn('showSaveFilePicker unavailable/rejected — falling back to native download', err);
+		downloadLog.warn(
+			'showSaveFilePicker unavailable/rejected — falling back to native download',
+			err
+		);
 		return 'fallback';
 	}
 
@@ -198,7 +213,8 @@ export async function tryChunkedDownload(
 						signal
 					});
 				} catch (err) {
-					if (signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') throw err;
+					if (signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError')
+						throw err;
 					if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) throw err;
 					if (!laneWaiting) {
 						laneWaiting = true;
@@ -241,7 +257,16 @@ export async function tryChunkedDownload(
 					throw new Error(`Download chunk ${chunkIdx} failed (HTTP ${res.status})`);
 				}
 
-				const etag = res.headers?.get?.('etag');
+				if (
+					res.status === 206 &&
+					res.headers.get('Content-Range')?.toLowerCase() !== `bytes ${start}-${end}/${fileSize}`
+				) {
+					throw new Error('Server returned an unexpected byte range during download');
+				}
+				const etag = res.headers.get('etag');
+				if (totalChunks > 1 && (!etag || !/^"[^"]*"$/.test(etag))) {
+					throw new Error('Missing strong ETag for multi-range download');
+				}
 				if (etag) {
 					if (expectedEtag === null) expectedEtag = etag;
 					else if (etag !== expectedEtag) {
@@ -277,17 +302,10 @@ export async function tryChunkedDownload(
 					continue;
 				}
 
-				if (laneWaiting) {
-					laneWaiting = false;
-					setLaneWaiting(false);
-				}
 				return buf;
 			}
 		} finally {
-			if (laneWaiting) {
-				laneWaiting = false;
-				setLaneWaiting(false);
-			}
+			if (laneWaiting) setLaneWaiting(false);
 		}
 	};
 
@@ -348,15 +366,13 @@ export async function tryChunkedDownload(
 		throw err;
 	});
 
-	const lanePromises = Array.from(
-		{ length: Math.min(DOWNLOAD_CONCURRENCY, totalChunks) },
-		() =>
-			laneLoop().catch((err) => {
-				if (!fatalError) fatalError = err;
-				signalWriters();
-				signalWorkers();
-				throw err;
-			})
+	const lanePromises = Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, totalChunks) }, () =>
+		laneLoop().catch((err) => {
+			if (!fatalError) fatalError = err;
+			signalWriters();
+			signalWorkers();
+			throw err;
+		})
 	);
 
 	try {

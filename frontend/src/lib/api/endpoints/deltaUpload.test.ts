@@ -27,13 +27,13 @@ import {
 	DELTA_UPLOAD_MIN_SIZE,
 	instantUploadOwned,
 	resolveOwnedHashes,
-	throwFromDedupAnswer,
-	tryDeltaUpload
+	throwFromDedupAnswer
 } from './deltaUpload';
 
 describe('tryDeltaUpload (delta worker)', () => {
 	type Handler = ((e: { data: unknown }) => void) | null;
 	let lastWorker: FakeWorker | null = null;
+	let tryDeltaUpload: typeof import('./deltaUpload').tryDeltaUpload;
 
 	class FakeWorker {
 		onmessage: Handler = null;
@@ -62,7 +62,10 @@ describe('tryDeltaUpload (delta worker)', () => {
 		return f;
 	}
 
-	beforeEach(() => {
+	beforeEach(async () => {
+		// A failed worker disables delta for its tab. Each test starts a fresh tab.
+		vi.resetModules();
+		({ tryDeltaUpload } = await import('./deltaUpload'));
 		lastWorker = null;
 		vi.stubGlobal('Worker', FakeWorker as unknown as typeof Worker);
 	});
@@ -162,6 +165,23 @@ describe('tryDeltaUpload (delta worker)', () => {
 		await p;
 		expect(onStatus.mock.calls.map((c) => c[0])).toEqual(['waiting_network', 'uploading']);
 		expect(onBytes).toHaveBeenCalledWith(256, 128);
+	});
+
+	it('refuses an 80 GiB single POST when the worker is unavailable', async () => {
+		const huge = new File(['x'], 'huge.zip');
+		Object.defineProperty(huge, 'size', { value: 80 * 1024 ** 3 });
+		vi.stubGlobal('Worker', undefined);
+		expect(await tryDeltaUpload(huge, 'folder')).toMatchObject({ ok: false, status: 503 });
+		vi.stubGlobal(
+			'Worker',
+			class {
+				constructor() {
+					throw new Error('Worker blocked');
+				}
+			}
+		);
+		expect(await tryDeltaUpload(huge, 'folder')).toMatchObject({ ok: false, status: 503 });
+		expect(await tryDeltaUpload(huge, 'folder')).toMatchObject({ ok: false, status: 503 });
 	});
 
 	it('never falls back to direct /api/files/upload (413) for files > 90 MiB', async () => {

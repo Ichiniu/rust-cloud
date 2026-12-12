@@ -117,7 +117,14 @@ interface StatusMsg {
 interface RefreshAuthMsg {
 	type: 'refresh-auth';
 }
-type WorkerMsg = ProgressMsg | FallbackMsg | DoneMsg | LogMsg | HeartbeatMsg | StatusMsg | RefreshAuthMsg;
+type WorkerMsg =
+	| ProgressMsg
+	| FallbackMsg
+	| DoneMsg
+	| LogMsg
+	| HeartbeatMsg
+	| StatusMsg
+	| RefreshAuthMsg;
 
 /**
  * Try to upload `file` through the delta protocol. Resolves `null` whenever
@@ -133,8 +140,12 @@ export function tryDeltaUpload(
 	onBytes?: (uploadedBytes: number, reusedBytes: number) => void
 ): Promise<DeltaUploadAnswer | null> {
 	const id = newUploadId();
+	if (signal?.aborted) return Promise.resolve(null);
+	const unavailable = (reason: string): DeltaUploadAnswer | null =>
+		file.size > DIRECT_UPLOAD_FALLBACK_MAX_BYTES
+			? { ok: false, status: 503, errorMsg: `Chunked upload unavailable: ${reason}` }
+			: null;
 	if (
-		signal?.aborted ||
 		!folderId ||
 		file.size < DELTA_UPLOAD_MIN_SIZE ||
 		usable === false ||
@@ -151,7 +162,7 @@ export function tryDeltaUpload(
 					? 'delta previously disabled for this tab'
 					: 'Worker constructor unavailable';
 		uploadLog.debug(`[${id}] delta skipped: ${reason}`, { file: file.name, size: file.size });
-		return Promise.resolve(null);
+		return Promise.resolve(unavailable(reason));
 	}
 
 	uploadLog.info(`[${id}] delta start`, { file: file.name, size: file.size });
@@ -165,14 +176,13 @@ export function tryDeltaUpload(
 			uploadLog.warn(`[${id}] delta disabled for this tab: Worker constructor threw`, {
 				error: err instanceof Error ? err.message : String(err)
 			});
-			resolve(null);
+			resolve(unavailable('worker could not start'));
 			return;
 		}
 
 		const sizeGB = file.size / (1024 * 1024 * 1024);
 		const timeoutMs = DELTA_TIMEOUT_BASE_MS + Math.ceil(sizeGB) * DELTA_TIMEOUT_PER_GB_MS;
 		let savedBytes = 0;
-		let waitingForNetwork = false;
 
 		let timer: ReturnType<typeof setTimeout>;
 		let stallTimer: ReturnType<typeof setTimeout>;
@@ -286,7 +296,6 @@ export function tryDeltaUpload(
 				return;
 			}
 			if (msg.type === 'status') {
-				waitingForNetwork = msg.state === 'waiting_network';
 				armTimeout();
 				onStatus?.(msg.state);
 				return;
