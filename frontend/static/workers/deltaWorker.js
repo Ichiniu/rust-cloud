@@ -52,7 +52,7 @@ const CHUNK_PUT_MAX_RETRIES = 5;
 
 /** Maximum time (ms) a single request waits for network recovery before giving up (12 hours). */
 const MAX_NETWORK_WAIT_MS = 12 * 60 * 60 * 1000;
-/** HTTP status codes indicating gateway/network/proxy blips (shows waiting_network status). */
+/** HTTP status codes indicating a temporary server or gateway failure. */
 const TRANSIENT_HTTP_STATUSES = new Set([408, 499, 502, 503, 504, 520, 521, 522, 523, 524]);
 
 /**
@@ -67,7 +67,7 @@ const workerScope = /** @type {any} */ (self);
 
 /**
  * One chunk occurrence, in file order.
- * @typedef {{ h: string, s: number, offset: number }} WorkerChunk
+ * @typedef {{ h: string, s: number, offset: number, reused?: boolean }} WorkerChunk
  */
 
 /** @returns {Promise<any>} the initialized WASM module */
@@ -203,6 +203,19 @@ workerScope.onmessage = async (event) => {
         return authRefreshInFlight;
     };
 
+    // All PUT lanes and negotiation share the server's per-caller budget.
+    // A successful parallel request must not clear another lane's wait.
+    let retryAt = 0;
+    let phase = 'uploading';
+    let reportedState = phase;
+    const waiting = new Map();
+    const reportState = () => {
+        const state = retryAt > Date.now() ? 'rate_limited' : waiting.values().next().value || phase;
+        if (state === reportedState) return;
+        reportedState = state;
+        workerScope.postMessage({ type: 'status', state });
+    };
+
     /**
      * Execute a fetch that pauses and waits for network recovery on disconnects
      * or transient gateway blips, and auto-refreshes expired sessions on 401.
@@ -214,91 +227,88 @@ workerScope.onmessage = async (event) => {
     const resilientFetch = (buildRequest, description) =>
         withHeartbeat(async () => {
             const firstFailureAt = Date.now();
-            let waiting = false;
+            const lane = Symbol();
             let authRetried = false;
-            for (let attempt = 0; ; attempt++) {
-                const { url, init } = buildRequest();
-                /** @type {Response} */
-                let response;
-                try {
-                    // eslint-disable-next-line no-await-in-loop -- intentional retry/wait loop
-                    response = await fetch(url, init);
-                } catch (err) {
-                    if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) {
-                        if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
-                        throw err;
+            try {
+                for (let attempt = 0; ; attempt++) {
+                    while (retryAt > Date.now()) {
+                        // eslint-disable-next-line no-await-in-loop -- another lane can extend the cooldown
+                        await new Promise((resolve) => setTimeout(resolve, retryAt - Date.now()));
                     }
-                    if (!waiting) {
-                        waiting = true;
-                        workerScope.postMessage({ type: 'status', state: 'waiting_network' });
-                        log('warn', `connection lost during ${description} — waiting for network to return`, {
-                            error: err instanceof Error ? err.message : String(err)
-                        });
-                    }
-                    // eslint-disable-next-line no-await-in-loop -- backoff while offline
-                    await waitForNetworkRecovery(attempt);
-                    continue;
-                }
-
-                if ((response.status === 401 || response.status === 403) && !authRetried) {
-                    authRetried = true;
-                    // eslint-disable-next-line no-await-in-loop -- refresh once on 401/403 (stale session or rotated CSRF token)
-                    const refreshed = await requestAuthRefresh();
-                    if (refreshed.ok) {
-                        log('info', `session/CSRF refreshed during ${description} (HTTP ${response.status}) — resuming upload`);
-                        continue;
-                    }
-                    if (refreshed.networkError && Date.now() - firstFailureAt < MAX_NETWORK_WAIT_MS) {
-                        authRetried = false;
-                        if (!waiting) {
-                            waiting = true;
-                            workerScope.postMessage({ type: 'status', state: 'waiting_network' });
-                            log('warn', `connection lost refreshing session during ${description} — waiting for network`);
+                    reportState();
+                    const { url, init } = buildRequest();
+                    /** @type {Response} */
+                    let response;
+                    try {
+                        // eslint-disable-next-line no-await-in-loop -- intentional retry/wait loop
+                        response = await fetch(url, init);
+                    } catch (err) {
+                        if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) throw err;
+                        if (waiting.get(lane) !== 'waiting_network') {
+                            waiting.set(lane, 'waiting_network');
+                            reportState();
+                            log('warn', `connection lost during ${description} — waiting for network to return`, {
+                                error: err instanceof Error ? err.message : String(err)
+                            });
                         }
-                        // eslint-disable-next-line no-await-in-loop -- wait for network before retry
+                        // eslint-disable-next-line no-await-in-loop -- backoff while offline
                         await waitForNetworkRecovery(attempt);
                         continue;
                     }
-                    if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
+
+                    if ((response.status === 401 || response.status === 403) && !authRetried) {
+                        authRetried = true;
+                        // eslint-disable-next-line no-await-in-loop -- refresh once on 401/403 (stale session or rotated CSRF token)
+                        const refreshed = await requestAuthRefresh();
+                        if (refreshed.ok) {
+                            log('info', `session/CSRF refreshed during ${description} (HTTP ${response.status}) — resuming upload`);
+                            continue;
+                        }
+                        if (refreshed.networkError && Date.now() - firstFailureAt < MAX_NETWORK_WAIT_MS) {
+                            authRetried = false;
+                            if (waiting.get(lane) !== 'waiting_network') {
+                                waiting.set(lane, 'waiting_network');
+                                reportState();
+                                log('warn', `connection lost refreshing session during ${description} — waiting for network`);
+                            }
+                            // eslint-disable-next-line no-await-in-loop -- wait for network before retry
+                            await waitForNetworkRecovery(attempt);
+                            continue;
+                        }
+                        return response;
+                    }
+
+                    if (response.status === 429) {
+                        const now = Date.now();
+                        const hint = response.headers.get('Retry-After')?.trim() || '';
+                        const requestedMs = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - now;
+                        // Older OxiCloud instances require a full 60 s of silence.
+                        const delayMs = Number.isFinite(requestedMs) && requestedMs > 0 ? requestedMs : 61_000;
+                        if (now + delayMs - firstFailureAt > MAX_NETWORK_WAIT_MS) return response;
+                        waiting.delete(lane);
+                        retryAt = Math.max(retryAt, now + delayMs);
+                        reportState();
+                        log('warn', `rate limited (HTTP 429) during ${description} — retrying in ${Math.round(delayMs / 1000)}s`);
+                        continue;
+                    }
+
+                    if (TRANSIENT_HTTP_STATUSES.has(response.status)) {
+                        if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) return response;
+                        if (waiting.get(lane) !== 'waiting_server') {
+                            waiting.set(lane, 'waiting_server');
+                            reportState();
+                            log('warn', `transient HTTP ${response.status} during ${description} — waiting to retry`);
+                        }
+                        // eslint-disable-next-line no-await-in-loop -- backoff on transient HTTP status
+                        await waitForNetworkRecovery(attempt);
+                        continue;
+                    }
+
                     return response;
                 }
-
-                if (response.status === 429) {
-                    if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) {
-                        if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
-                        return response;
-                    }
-                    const retryAfterRaw = response.headers?.get?.('Retry-After');
-                    const retryAfterSecs = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
-                    const delayMs = Number.isFinite(retryAfterSecs) && retryAfterSecs > 0
-                        ? Math.min(30_000, retryAfterSecs * 1000)
-                        : Math.min(10_000, 1_500 * (attempt + 1));
-                    log('warn', `rate limited (HTTP 429) during ${description} — retrying in ${Math.round(delayMs / 1000)}s`);
-                    // eslint-disable-next-line no-await-in-loop -- backoff on 429 without triggering waiting_network
-                    await new Promise((resolve) => setTimeout(resolve, delayMs));
-                    continue;
-                }
-
-                if (TRANSIENT_HTTP_STATUSES.has(response.status)) {
-                    if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) {
-                        if (waiting) workerScope.postMessage({ type: 'status', state: 'uploading' });
-                        return response;
-                    }
-                    if (!waiting) {
-                        waiting = true;
-                        workerScope.postMessage({ type: 'status', state: 'waiting_network' });
-                        log('warn', `transient HTTP ${response.status} during ${description} — waiting to retry`);
-                    }
-                    // eslint-disable-next-line no-await-in-loop -- backoff on transient HTTP status
-                    await waitForNetworkRecovery(attempt);
-                    continue;
-                }
-
-                if (waiting) {
-                    workerScope.postMessage({ type: 'status', state: 'uploading' });
-                    log('info', `connection restored during ${description} — resuming upload`);
-                }
-                return response;
+            } finally {
+                waiting.delete(lane);
+                reportState();
             }
         });
 
@@ -324,8 +334,8 @@ workerScope.onmessage = async (event) => {
     // ── Shared pipeline state ─────────────────────────────────────
     /** @type {WorkerChunk[]} */
     const chunks = []; // every occurrence, in file order
-    /** @type {Set<string>} */
-    const seenForNegotiate = new Set(); // distinct hashes already sent to negotiate
+    /** @type {Map<string, WorkerChunk>} */
+    const firstByHash = new Map(); // one lookup for both negotiation and recovery
     let reusedBytes = 0;
     let uploadedBytes = 0;
     let hashedBytes = 0;
@@ -420,7 +430,15 @@ workerScope.onmessage = async (event) => {
             'chunk PUT'
         );
         if (response.ok) {
-            for (const c of batch) uploadedBytes += c.s;
+            for (const c of batch) {
+                // A 409 can overturn a reuse decision. Count that occurrence
+                // as transferred exactly once in the savings calculation.
+                if (c.reused) {
+                    reusedBytes -= c.s;
+                    c.reused = false;
+                }
+                uploadedBytes += c.s;
+            }
             progress();
         }
         return response;
@@ -500,10 +518,7 @@ workerScope.onmessage = async (event) => {
 
     // ── Negotiate stage ───────────────────────────────────────────
     // Serialized: each negotiate awaits the previous one, so at most a single
-    // negotiate request is ever in flight per worker. Together with the single
-    // chunk-PUT lane (UPLOAD_CONCURRENCY = 1) this caps the worker at ~2
-    // concurrent connections, leaving room under the browser's ~6-per-host
-    // budget for the other folder files uploading in parallel.
+    // negotiate request is ever in flight per worker alongside the PUT lanes.
     /** @type {Promise<void>[]} */
     const negotiations = [];
     let negotiateTail = Promise.resolve();
@@ -534,6 +549,7 @@ workerScope.onmessage = async (event) => {
                     if (missing.has(c.h)) {
                         uploadQueue.push(c);
                     } else {
+                        c.reused = true;
                         reusedBytes += c.s;
                     }
                 }
@@ -566,13 +582,13 @@ workerScope.onmessage = async (event) => {
                 const chunk = { h, s, offset };
                 offset += s;
                 chunks.push(chunk);
-                if (seenForNegotiate.has(h)) {
+                if (firstByHash.has(h)) {
                     // Repeated content inside the same file: the first
                     // occurrence decides upload vs reuse; later ones are
                     // pure reuse for accounting.
                     reusedBytes += s;
                 } else {
-                    seenForNegotiate.add(h);
+                    firstByHash.set(h, chunk);
                     freshBatch.push(chunk);
                     if (freshBatch.length >= NEGOTIATE_BATCH) {
                         negotiate(freshBatch);
@@ -645,6 +661,8 @@ workerScope.onmessage = async (event) => {
         };
         const commitJson = JSON.stringify(commitBody);
         for (let attempt = 0; ; attempt++) {
+            phase = 'verifying';
+            reportState();
             // eslint-disable-next-line no-await-in-loop -- retry loop
             let response = await resilientFetch(
                 () => ({
@@ -697,13 +715,15 @@ workerScope.onmessage = async (event) => {
 
             const stillMissing = response.status === 409 && Array.isArray(body?.still_missing);
             if (stillMissing && attempt < COMMIT_RETRIES) {
+                phase = 'recovering';
+                reportState();
+                log('warn', `commit requires ${body.still_missing.length} missing chunks; recovery ${attempt + 1}/${COMMIT_RETRIES}`);
                 // GC race or a chunk we wrongly assumed claimable: upload
                 // exactly what the server names and try again.
-                const byHash = new Map(chunks.map((c) => [c.h, c]));
                 /** @type {WorkerChunk[]} */
                 const retry = [];
                 for (const h of new Set(body.still_missing)) {
-                    const c = byHash.get(h);
+                    const c = firstByHash.get(h);
                     if (!c) {
                         fallback('server requested an unknown chunk');
                         return;

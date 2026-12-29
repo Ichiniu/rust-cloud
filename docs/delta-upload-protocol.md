@@ -15,8 +15,8 @@ Editing a few bytes of a 500 MB file re-uploads ~1 MiB instead of
 Any authenticated API client. The OxiCloud web frontend uses it
 automatically for files ≥ 8 MiB (`frontend/src/lib/api/endpoints/deltaUpload.ts` +
 `frontend/static/workers/deltaWorker.js`, chunking with the vendored WASM build of the
-server's own FastCDC+BLAKE3 crates, falling back to a plain byte upload
-on any failure). Generic WebDAV/NextCloud clients cannot (their
+server's own FastCDC+BLAKE3 crates). The browser disables single-request
+fallback for files over 90 MiB. Generic WebDAV/NextCloud clients cannot (their
 protocols have no delta concept) — they keep uploading full bytes, and
 the server keeps deduplicating those on write.
 
@@ -42,10 +42,10 @@ first-occurrence order:
 { "missing": [ "<blake3-hex>", … ] }
 ```
 
-The answer is **user-scoped**: a chunk counts as available only when one
-of the *caller's own* (non-trashed) files already references it. The
-endpoint is purely advisory — the commit re-checks entitlement
-atomically, so a stale or spoofed answer can never leak content.
+The server recognizes chunks from files in drives where the caller holds
+a writable role (including trashed files), plus the caller's unexpired PUT
+receipts. Retrying a large upload can reuse those chunks even before the
+file is committed. Commit checks entitlement again when pinning each chunk.
 
 ### 2. `PUT /api/files/delta/chunks`
 
@@ -60,16 +60,19 @@ Body: `application/octet-stream`, a sequence of frames
   split larger deltas across requests.
 
 The server **recomputes BLAKE3 of every frame itself** (a declared hash
-is never trusted for content addressing) and registers the chunks as
-unreferenced orphans (`ref_count = 0`). Response:
+is never trusted for content addressing). Each successful PUT records a
+receipt for the authenticated caller and each distinct chunk hash, valid
+for 24 hours from that PUT. New blobs start at `ref_count = 0`. Existing
+blobs keep their reference counts. Response:
 
 ```json
 { "received": [ { "h": "<server-computed>", "s": 262144 }, … ] }
 ```
 
 Compare against your own hashes to catch corruption before committing.
-Abandoned uploads need no cleanup call: the periodic GC sweeps
-zero-reference chunks.
+Periodic GC protects uncommitted chunks until their receipts expire.
+Allow temporary disk space for abandoned uploads until the next eligible
+sweep. A receipt never grants download access.
 
 The browser groups frames into requests of at most 8 MiB by default,
 including each frame's four-byte length prefix. The per-tab
@@ -101,11 +104,11 @@ Server-side, in order:
 
 1. **AuthZ** — `Create` on the folder (create mode) or `Update` on the
    file (update mode); quota on the logical size.
-2. **Pin** — one atomic `UPDATE … RETURNING` takes a reference on every
-   distinct chunk the caller is *entitled* to: chunks reachable through
-   the caller's own files, or unreferenced orphans (the just-uploaded
-   state). Anything else → `409 { "still_missing": […] }`: upload
-   exactly those and retry the same commit.
+2. **Pin** — batched `UPDATE … RETURNING` statements take one reference
+   per distinct chunk eligible under the negotiation rules. For compatibility
+   with older uploads, commit also accepts unreferenced blobs without any
+   receipt. A `409 { "still_missing": […] }` names the chunks to upload
+   before retrying the same commit.
 3. **Verify** — the pinned sequence is re-read and the whole-file BLAKE3
    recomputed. A mismatch releases the pins and returns 400 (and an
    audit event): the declared `file_hash` is never trusted, because a
@@ -117,6 +120,11 @@ Server-side, in order:
    dedup hit).
 5. **Row** — the file is created (`201`, body = FileDto) or its content
    swapped (`200`).
+
+The browser requests `Prefer: respond-async`. On `202`, poll
+`GET /api/files/delta/commit/{job_id}` until a terminal response. The
+upload stays below 100% during verification and recovery. Only a final
+`200` or `201` confirms success.
 
 If the caller already owns the exact `file_hash`, the commit
 short-circuits to a pure reference bump — chunks aren't even looked at
@@ -137,9 +145,8 @@ version locally and wants the server's current one:
    copy with the same WASM module the upload direction ships).
 3. `POST /api/files/delta/download` with `{ "hashes": […] }` → the
    requested chunks as `[u32 BE length][bytes]` frames in request order
-   (the same wire format as the upload direction). Entitlement is the
-   same possession rule as negotiate/commit: chunks must be reachable
-   through the caller's own files; anything else → 404
+   (the same wire format as the upload direction). Chunks must be reachable
+   through a file in the caller's writable scope. Anything else → 404
    `{ "not_available": […] }` — deliberately indistinguishable from
    "never existed". Batches are bounded by `OXICLOUD_CHUNK_MAX_BYTES`;
    split large deltas across requests.
@@ -159,7 +166,7 @@ manifest GET plus ~1 chunk (~256 KB) instead of 24 MB.
   recomputed server-side before becoming addressable.
 - **Bounded resources.** Per-frame cap 1 MiB, per-request cap
   `OXICLOUD_CHUNK_MAX_BYTES`, whole-file cap `OXICLOUD_MAX_UPLOAD_SIZE`,
-  per-caller rate limit (240 delta requests/min), quota enforced at
+  per-caller rate limit (default 5,000 delta requests/min), quota enforced at
   commit. Orphan chunks are GC-swept.
 - **Audit.** Rejections emit `delta_upload.rejected` with stable
   `reason` keys: `rate_limited`, `chunk_verification_failed`,
@@ -174,7 +181,7 @@ manifest GET plus ~1 chunk (~256 KB) instead of 24 MB.
 | 400 | malformed framing/hashes/sizes, or `file_hash` mismatch | fix and retry from step 1 |
 | 404 | folder/file not found or not accessible | — |
 | 409 | `{"still_missing": […]}` | PUT those chunks, retry the commit |
-| 429 | rate limited | back off |
+| 429 | rate limited | pause parallel requests for the duration in `Retry-After` |
 | 507 | quota exceeded | — |
 
 ## Cost notes

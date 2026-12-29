@@ -11,13 +11,61 @@
 //! with a `Retry-After` header indicating how many seconds to wait.
 
 use axum::{
+    extract::State,
     http::{HeaderValue, Request, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use moka::sync::Cache;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// A large transfer can issue requests continuously for hours. Each caller
+/// gets a fresh budget after a fixed window even while retries are arriving.
+pub struct DeltaRateLimiter {
+    windows: Cache<Uuid, Arc<DeltaWindow>>,
+    max_requests: u32,
+    window_secs: u64,
+}
+
+struct DeltaWindow {
+    started: Instant,
+    requests: AtomicU64,
+}
+
+impl DeltaRateLimiter {
+    pub fn new(max_requests: u32, window_secs: u64, max_entries: u64) -> Self {
+        Self {
+            windows: Cache::builder()
+                .time_to_live(Duration::from_secs(window_secs))
+                .max_capacity(max_entries)
+                .build(),
+            max_requests,
+            window_secs,
+        }
+    }
+
+    /// On rejection, return the remaining wait rounded up to whole seconds.
+    pub fn check(&self, caller: Uuid) -> Result<(), u64> {
+        let window = self.windows.get_with(caller, || {
+            Arc::new(DeltaWindow {
+                started: Instant::now(),
+                requests: AtomicU64::new(0),
+            })
+        });
+        // Mutating the shared counter keeps Moka's original insertion time.
+        if window.requests.fetch_add(1, Ordering::Relaxed) < u64::from(self.max_requests) {
+            Ok(())
+        } else {
+            Err(self
+                .window_secs
+                .saturating_sub(window.started.elapsed().as_secs())
+                .max(1))
+        }
+    }
+}
 
 /// A simple sliding-window counter keyed by IP address.
 ///
@@ -179,4 +227,48 @@ pub async fn rate_limit_share_verify(
     enforce(&limiter, "share_verify", req, next).await
 }
 
-use axum::extract::State;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The old counter rewrote its TTL on every PUT, even rejected retries.
+    #[test]
+    fn delta_rate_limit_expires_during_continuous_retries() {
+        let limiter = DeltaRateLimiter::new(1, 1, 100);
+        let user = Uuid::new_v4();
+        assert_eq!(limiter.check(user), Ok(()));
+        assert_eq!(limiter.check(Uuid::new_v4()), Ok(()));
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(250));
+            assert_eq!(limiter.check(user), Err(1));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(limiter.check(user), Ok(()));
+    }
+
+    // Parallel PUT lanes and negotiation share exactly one caller budget.
+    #[test]
+    fn delta_rate_limit_counts_concurrent_requests() {
+        let limiter = DeltaRateLimiter::new(3, 60, 100);
+        let user = Uuid::new_v4();
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        limiter.check(user).is_ok()
+                    })
+                })
+                .collect();
+            assert_eq!(
+                workers
+                    .into_iter()
+                    .map(|w| w.join().unwrap())
+                    .filter(|ok| *ok)
+                    .count(),
+                3
+            );
+        });
+    }
+}

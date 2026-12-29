@@ -171,6 +171,39 @@ beforeEach(() => {
 	filesStore.viewMode = 'list';
 });
 
+// During recovery the last 1% used to show a connection failure even while
+// the server was checking the file or asking the browser to slow down.
+it('shows the server phase at 99% until the upload is confirmed', async () => {
+	withListing();
+	vi.mocked(tryDeltaUpload).mockImplementationOnce(
+		async (_file, _folder, progress, _signal, status) => {
+			progress?.(99);
+			status?.('verifying');
+			status?.('recovering');
+			status?.('waiting_server');
+			status?.('rate_limited');
+			return { ok: true };
+		}
+	);
+	render(FilesPage);
+	const input = await screen.findByTestId('files-upload-file-input');
+	await waitFor(() => expect(fetchFolderPage).toHaveBeenCalled());
+	Object.defineProperty(input, 'files', {
+		configurable: true,
+		value: [new File(['a'], 'big.zip')]
+	});
+	await fireEvent.change(input);
+	await waitFor(() => expect(ui.finishProgress).toHaveBeenCalled());
+	const updates = ui.updateProgress.mock.calls;
+	expect(updates.slice(-5).map((call) => call[1])).toEqual([99, 99, 99, 99, 100]);
+	expect(updates.slice(-5, -1).map((call) => call[2])).toEqual([
+		expect.stringMatching(/verifying/i),
+		expect.stringMatching(/resending/i),
+		expect.stringMatching(/server temporarily/i),
+		expect.stringMatching(/request limit/i)
+	]);
+});
+
 it('keeps aggregate upload progress exact when one file restarts', async () => {
 	withListing();
 	const pending = new Map<string, { report: (fraction: number) => void; resolve: () => void }>();

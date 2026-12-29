@@ -8,21 +8,18 @@
 //!    file; the server answers which of them it cannot claim — only those
 //!    need uploading.
 //! 2. `chunks`: the client uploads the missing chunks (raw frames). The
-//!    server recomputes every hash itself and registers the chunks as
-//!    unreferenced (`ref_count = 0`) orphans — pinned by the commit that
-//!    follows, or swept by the periodic GC if the client never returns.
-//! 3. `commit`: the server pins one reference per distinct chunk (only
-//!    chunks the caller owns or unreferenced orphans — see the security
-//!    notes in `blob_handler.rs`), **re-reads the proposed sequence and
+//!    server recomputes every hash and records a temporary receipt for
+//!    the sender. New chunks await commit with no permanent references.
+//! 3. `commit`: the server pins one reference per entitled distinct chunk
+//!    (see the security notes in `blob_handler.rs`), **re-reads the sequence and
 //!    recomputes the whole-file BLAKE3** (a declared hash is never
 //!    trusted: a forged manifest would poison future whole-file dedup
 //!    hits for other users), attaches the manifest with the same
 //!    accounting as the streaming ingest, and creates or updates the
 //!    file row.
 //!
-//! Stateless by design: there is no session table. Every step re-derives
-//! its facts from the chunk store, and the GC reclaims anything a client
-//! abandons mid-protocol.
+//! Clients can negotiate again without a session ID. Periodic GC removes
+//! expired receipts and unreferenced chunks from abandoned uploads.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -330,7 +327,10 @@ impl DeltaUploadService {
         self.validate_chunk_list(&request.chunks)?;
 
         let distinct = distinct_hashes(&request.chunks);
-        let claimable = self.dedup.claimable_chunks(caller_id, &distinct).await?;
+        let claimable = self
+            .dedup
+            .claimable_upload_chunks(caller_id, &distinct)
+            .await?;
         let missing = distinct
             .into_iter()
             .filter(|h| !claimable.contains(h))
@@ -339,12 +339,16 @@ impl DeltaUploadService {
     }
 
     /// Step 2: store uploaded chunk frames. Hashes are computed
-    /// server-side; chunks land as unreferenced orphans awaiting a commit.
-    pub async fn receive_chunks<S>(&self, frames: S) -> Result<DeltaChunksResponse, DomainError>
+    /// server-side; receipts bind acknowledged uploads to their sender.
+    pub async fn receive_chunks<S>(
+        &self,
+        caller_id: Uuid,
+        frames: S,
+    ) -> Result<DeltaChunksResponse, DomainError>
     where
         S: Stream<Item = Result<Bytes, DomainError>> + Send,
     {
-        let received = self.dedup.store_loose_chunks(frames).await?;
+        let received = self.dedup.store_loose_chunks(caller_id, frames).await?;
         Ok(DeltaChunksResponse {
             received: received
                 .into_iter()

@@ -697,6 +697,10 @@ fn blob_reap_sql(registry: &BlobReferenceRegistry) -> String {
                          AND (b.orphaned_at IS NULL
                               OR b.orphaned_at < now() - ($2::int * interval '1 second'))
                          AND NOT EXISTS (
+                             SELECT 1 FROM storage.delta_chunk_uploads u
+                              WHERE u.hash = b.hash AND u.expires_at > now()
+                         )
+                         AND NOT EXISTS (
                              SELECT 1 FROM storage.chunk_manifests m
                               WHERE m.chunk_hashes @> ARRAY[b.hash::text]
                          )
@@ -1718,18 +1722,13 @@ impl BlobHandler {
     /// before [`garbage_collect`](Self::garbage_collect) may physically delete
     /// it. Mirrors git's `gc.pruneExpire`: content that became unreferenced
     /// only moments ago is never reaped, so a concurrent uploader about to pin
-    /// a just-orphaned chunk — or a delta-upload client that registered loose
-    /// chunks at `ref_count = 0` and is about to commit their manifest — cannot
-    /// race the sweep. Must comfortably exceed the longest plausible gap
-    /// between registering a chunk and referencing it (any in-flight upload).
+    /// a just-orphaned chunk cannot race the sweep. Long delta uploads also
+    /// retain a receipt per PUT, independently of this general grace period.
     ///
     /// `pub` because sibling consistency tenants derive their own grace
     /// windows from this value — notably `blobs_consistency`'s
-    /// `blob_orphan_stalled` check, which flags rows that have been sitting
-    /// past `GC_ORPHAN_GRACE_SECS × 24` (a healthy sweep would never trip
-    /// that). Keeping the two grace values coupled at the constant, rather
-    /// than at two hand-tuned magic numbers, means tuning this one auto-
-    /// scales the stall threshold too.
+    /// `blob_orphan_stalled` check, which combines this grace period with
+    /// the live GC schedule.
     pub const GC_ORPHAN_GRACE_SECS: i64 = 60 * 60; // 1 hour
 
     /// Store content with CDC deduplication, straight from a byte stream —
@@ -1881,9 +1880,9 @@ impl BlobHandler {
     // 1. **Ownership**: without bytes, a caller may only claim chunks that
     //    are already reachable through their own files (live OR trashed,
     //    since trash is a deferred-delete state — the user can restore the
-    //    file at any time, so the content is still theirs), or unreferenced
-    //    orphans (ref_count = 0 — i.e. "I just uploaded it"). Everything
-    //    else must be uploaded; the store dedups it on write.
+    //    file at any time, so the content is still theirs). A server-hashed
+    //    PUT also gives its sender a temporary receipt for upload retries.
+    //    Legacy orphans without receipts are accepted only at commit.
     // 2. **Verification**: a declared file_hash is never trusted — the
     //    commit re-reads the proposed chunk sequence server-side and
     //    recomputes BLAKE3 before any manifest row exists. A forged hash
@@ -1951,7 +1950,7 @@ impl BlobHandler {
     }
 
     /// Read-ahead depth the backend recommends for multi-chunk drains
-    /// (1 local, 8 for request-latency-bound object stores) — see
+    /// (default 2 local, 8 for request-latency-bound object stores) — see
     /// `BlobStorageBackend::read_prefetch` and benches/BLOB-PREFETCH.md.
     pub fn read_prefetch(&self) -> usize {
         self.backend.read_prefetch()
@@ -1993,12 +1992,35 @@ impl BlobHandler {
         caller_id: uuid::Uuid,
         hashes: &[String],
     ) -> Result<HashSet<String>, DomainError> {
+        self.query_claimable_chunks(caller_id, hashes, false).await
+    }
+
+    /// Negotiation can resume the caller's own acknowledged PUTs even before
+    /// a file exists. A receipt alone never authorizes a download.
+    pub async fn claimable_upload_chunks(
+        &self,
+        caller_id: uuid::Uuid,
+        hashes: &[String],
+    ) -> Result<HashSet<String>, DomainError> {
+        self.query_claimable_chunks(caller_id, hashes, true).await
+    }
+
+    async fn query_claimable_chunks(
+        &self,
+        caller_id: uuid::Uuid,
+        hashes: &[String],
+        include_uploads: bool,
+    ) -> Result<HashSet<String>, DomainError> {
         if hashes.is_empty() {
             return Ok(HashSet::new());
         }
         sqlx::query_scalar::<_, String>(
             "SELECT c.h FROM UNNEST($1::text[]) AS c(h)
-              WHERE EXISTS (
+              WHERE ($3 AND EXISTS (
+                        SELECT 1 FROM storage.delta_chunk_uploads u
+                         WHERE u.hash = c.h AND u.caller_id = $2 AND u.expires_at > now()
+                    ))
+                 OR EXISTS (
                         SELECT 1
                           FROM storage.files f
                           JOIN storage.chunk_manifests m ON m.file_hash = f.blob_hash
@@ -2035,6 +2057,7 @@ impl BlobHandler {
         )
         .bind(hashes)
         .bind(caller_id)
+        .bind(include_uploads)
         .fetch_all(self.pool.as_ref())
         .await
         .map(|rows| rows.into_iter().collect())
@@ -2043,8 +2066,9 @@ impl BlobHandler {
 
     /// Pin one reference on each of `hashes` (distinct) that the caller is
     /// entitled to claim — writably-scoped chunks (see [`claimable_chunks`])
-    /// or unreferenced orphans (`ref_count = 0`, the just-uploaded state).
-    /// One statement: entitlement check and bump are atomic per row, so a
+    /// or a receipt for bytes this caller actually supplied. Legacy orphans
+    /// without receipts remain usable across a rolling upgrade.
+    /// Each batch checks entitlement and bumps atomically per row, so a
     /// concurrent last-reference delete can never be resurrected and a
     /// non-entitled hash is simply not returned.
     ///
@@ -2084,7 +2108,14 @@ impl BlobHandler {
                 "UPDATE storage.blobs b
                     SET ref_count = ref_count + 1
                   WHERE b.hash = ANY($1)
-                    AND ( b.ref_count = 0
+                    AND ( EXISTS (
+                                 SELECT 1 FROM storage.delta_chunk_uploads u
+                                  WHERE u.hash = b.hash AND u.caller_id = $2
+                                    AND u.expires_at > now()
+                             )
+                          OR (b.ref_count = 0 AND NOT EXISTS (
+                                 SELECT 1 FROM storage.delta_chunk_uploads u WHERE u.hash = b.hash
+                             ))
                           OR EXISTS (
                                  SELECT 1
                                    FROM storage.files f
@@ -2124,11 +2155,20 @@ impl BlobHandler {
             .bind(batch)
             .bind(caller_id)
             .fetch_all(pool)
-            .await
-            .map_err(|e| {
-                DomainError::internal_error("Dedup", format!("pin_claimable_chunks query: {e}"))
-            })?;
-            pinned_all.extend(rows);
+            .await;
+            match rows {
+                Ok(rows) => pinned_all.extend(rows),
+                Err(e) => {
+                    // Earlier batches already committed. A failed later batch
+                    // must not leave thousands of pins behind on every retry.
+                    let pinned: Vec<_> = pinned_all.into_iter().collect();
+                    self.release_chunk_refs(pool, &pinned).await;
+                    return Err(DomainError::internal_error(
+                        "Dedup",
+                        format!("pin_claimable_chunks query: {e}"),
+                    ));
+                }
+            }
         }
         Ok(pinned_all)
     }
@@ -2147,11 +2187,15 @@ impl BlobHandler {
     /// addressing. Chunks are written unsynced, made durable with one
     /// batched sweep, then registered at `ref_count = 0`: unreferenced
     /// orphans that either get pinned by a following commit or swept by
-    /// the periodic GC if the client never returns. `ON CONFLICT DO
-    /// NOTHING` keeps existing rows' reference counts untouched.
+    /// the periodic GC if the client never returns. A caller-bound receipt
+    /// covers long uploads and retries without incrementing permanent refs.
     ///
     /// Returns `(hash, size)` per frame, in input order.
-    pub async fn store_loose_chunks<S>(&self, frames: S) -> Result<Vec<(String, u64)>, DomainError>
+    pub async fn store_loose_chunks<S>(
+        &self,
+        caller_id: uuid::Uuid,
+        frames: S,
+    ) -> Result<Vec<(String, u64)>, DomainError>
     where
         S: Stream<Item = Result<Bytes, DomainError>> + Send,
     {
@@ -2201,16 +2245,24 @@ impl BlobHandler {
             let (hashes, sizes): (Vec<String>, Vec<i64>) = new_rows.into_iter().unzip();
             self.backend.sync_blobs(&hashes).await?;
             sqlx::query(
-                "INSERT INTO storage.blobs (hash, size, ref_count, orphaned_at)
+                "WITH stored AS (
+                 INSERT INTO storage.blobs (hash, size, ref_count, orphaned_at)
                  SELECT h, s, 0, now() FROM UNNEST($1::text[], $2::bigint[]) AS t(h, s)
                  ON CONFLICT (hash) DO UPDATE
                     SET orphaned_at = CASE
                         WHEN storage.blobs.ref_count = 0 THEN now()
                         ELSE storage.blobs.orphaned_at
-                    END",
+                    END
+                 RETURNING hash
+                 )
+                 INSERT INTO storage.delta_chunk_uploads (hash, caller_id, expires_at)
+                 SELECT hash, $3, now() + interval '24 hours' FROM stored
+                 ON CONFLICT (hash, caller_id) DO UPDATE
+                    SET expires_at = GREATEST(storage.delta_chunk_uploads.expires_at, EXCLUDED.expires_at)",
             )
             .bind(&hashes)
             .bind(&sizes)
+            .bind(caller_id)
             .execute(self.pool.as_ref())
             .await
             .map_err(|e| {
@@ -2235,47 +2287,47 @@ impl BlobHandler {
         let mut hasher = blake3::Hasher::new();
         let mut head: Vec<u8> = Vec::with_capacity(sniff_len.min(16 * 1024));
 
-        // Overlap the NEXT chunk's open with the current chunk's hash+drain
-        // — the same `buffered(read_prefetch)` combinator as the download
-        // path (benches/BLOB-PREFETCH.md measured +7-12 % on local disk;
-        // request-latency-bound object stores gain far more). Hashing stays
-        // strictly in manifest order: `buffered` yields in input order.
-        let prefetch = self.backend.read_prefetch().max(1);
-        let backend = self.backend.clone();
-        let mut opened = futures::stream::iter(chunks)
-            .map(move |(hash, declared_size)| {
-                let backend = backend.clone();
-                async move {
-                    backend
-                        .get_blob_stream(&hash)
-                        .await
-                        .map(|s| (hash, declared_size, s))
+        // Opening a stream alone leaves the actual reads serialized. Prefetch
+        // bounded CDC payloads in parallel, then hash in manifest order.
+        let prefetch = self.backend.read_prefetch().clamp(1, 8);
+        let mut reads = stream::iter(chunks)
+            .map(|(hash, declared_size)| async move {
+                if declared_size > CDC_MAX_CHUNK as u64 {
+                    return Err(DomainError::validation_error(
+                        "Oversized verification chunk",
+                    ));
                 }
+                let mut stream = self.backend.get_blob_stream(&hash).await?;
+                let mut data = Vec::with_capacity(declared_size as usize);
+                while let Some(part) = stream.next().await {
+                    let part = part.map_err(|e| {
+                        DomainError::internal_error(
+                            "Dedup",
+                            format!("Verification read of chunk {hash}: {e}"),
+                        )
+                    })?;
+                    if part.len() > declared_size as usize - data.len() {
+                        return Err(DomainError::validation_error(format!(
+                            "Chunk {hash} exceeds declared size {declared_size}"
+                        )));
+                    }
+                    data.extend_from_slice(&part);
+                }
+                if data.len() != declared_size as usize {
+                    return Err(DomainError::validation_error(format!(
+                        "Chunk {hash} is {} bytes, manifest declares {declared_size}",
+                        data.len()
+                    )));
+                }
+                Ok(data)
             })
             .buffered(prefetch);
 
-        while let Some(next) = opened.next().await {
-            let (hash, declared_size, mut stream) = next?;
-            let (hash, declared_size) = (&hash, &declared_size);
-            let mut actual: u64 = 0;
-            while let Some(part) = stream.next().await {
-                let part = part.map_err(|e| {
-                    DomainError::internal_error(
-                        "Dedup",
-                        format!("Verification read of chunk {hash}: {e}"),
-                    )
-                })?;
-                actual += part.len() as u64;
-                hasher.update(&part);
-                if head.len() < sniff_len {
-                    let take = (sniff_len - head.len()).min(part.len());
-                    head.extend_from_slice(&part[..take]);
-                }
-            }
-            if actual != *declared_size {
-                return Err(DomainError::validation_error(format!(
-                    "Chunk {hash} is {actual} bytes, manifest declares {declared_size}"
-                )));
+        while let Some(data) = reads.try_next().await? {
+            hasher.update(&data);
+            if head.len() < sniff_len {
+                let take = (sniff_len - head.len()).min(data.len());
+                head.extend_from_slice(&data[..take]);
             }
         }
 
@@ -4059,12 +4111,30 @@ impl BlobHandler {
             tokio::task::yield_now().await;
         }
 
+        // Receipts on deduplicated, live blobs also need bounded cleanup.
+        loop {
+            let expired = sqlx::query(
+                "DELETE FROM storage.delta_chunk_uploads WHERE ctid IN (
+                    SELECT ctid FROM storage.delta_chunk_uploads
+                     WHERE expires_at <= now() ORDER BY expires_at LIMIT $1
+                 )",
+            )
+            .bind(BATCH_SIZE)
+            .execute(self.maintenance_pool.as_ref())
+            .await
+            .map_err(|e| DomainError::internal_error("Dedup", format!("GC delta receipts: {e}")))?;
+            if expired.rows_affected() < BATCH_SIZE as u64 {
+                break;
+            }
+        }
+
         // ── Phase 2: GC orphaned blobs/chunks ────────────────────
         // A blob row is collectible only when ALL of these hold:
         //   • ref_count <= 0, AND
         //   • it has been orphaned for at least GC_ORPHAN_GRACE_SECS (or has a
         //     NULL orphaned_at — a pre-migration row or a path that never
         //     stamped it; those are safe to take immediately), AND
+        //   • no active delta upload receipt protects it, AND
         //   • no manifest still lists it as a chunk, AND
         //   • no file still points at it directly (legacy whole-file blob),
         //     AND
@@ -4904,6 +4974,10 @@ mod tests {
                        WHERE b.ref_count <= 0
                          AND (b.orphaned_at IS NULL
                               OR b.orphaned_at < now() - ($2::int * interval '1 second'))
+                         AND NOT EXISTS (
+                             SELECT 1 FROM storage.delta_chunk_uploads u
+                              WHERE u.hash = b.hash AND u.expires_at > now()
+                         )
                          AND NOT EXISTS (
                              SELECT 1 FROM storage.chunk_manifests m
                               WHERE m.chunk_hashes @> ARRAY[b.hash::text]
@@ -6115,12 +6189,21 @@ mod delta_upload_integration_tests {
         assert_eq!(blob_ref(&pool, &orphan).await, Some(0));
         assert_eq!(blob_ref(&pool, &owned_chunks[0]).await, Some(1));
 
+        // Large commits used to leak all pins from earlier batches on error.
+        // A NUL in batch two makes PostgreSQL reject the text[] parameter.
+        let mut interrupted = vec![orphan.clone()];
+        interrupted.extend((1..4096).map(|i| format!("{unknown}-{i}")));
+        interrupted.push("\0".to_owned());
+        assert!(svc.pin_claimable_chunks(user, &interrupted).await.is_err());
+        assert_eq!(blob_ref(&pool, &orphan).await, Some(0));
+
         cleanup(&pool, &file_hash, file_id, &[foreign, orphan]).await;
     }
 
     // ── Loose chunk store ────────────────────────────────────────
     #[tokio::test]
     async fn loose_chunks_register_as_orphans_without_touching_existing_refs() {
+        let _gc_test_guard = GC_TEST_SERIALIZER.lock().await;
         let pool = test_pool().await;
         let dir = TempDir::new().unwrap();
         let svc = local_svc(&pool, &dir).await;
@@ -6146,7 +6229,10 @@ mod delta_upload_integration_tests {
             Ok(Bytes::from(owned_chunk_bytes.clone())), // already-referenced chunk
         ]);
 
-        let received = svc.store_loose_chunks(frames).await.expect("store loose");
+        let received = svc
+            .store_loose_chunks(user, frames)
+            .await
+            .expect("store loose");
         assert_eq!(received.len(), 3, "every frame is answered, in order");
         assert_eq!(
             received[0].0, received[1].0,
@@ -6171,6 +6257,73 @@ mod delta_upload_integration_tests {
             "orphan chunk bytes must exist in the backend"
         );
 
+        // At 99% an early chunk could already be older than the one-hour
+        // orphan grace. GC must respect its upload receipt until expiry.
+        sqlx::query(
+            "UPDATE storage.blobs SET orphaned_at = now() - interval '3 hours' WHERE hash = $1",
+        )
+        .bind(&fresh_hash)
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+        svc.garbage_collect().await.expect("GC during upload");
+        assert_eq!(blob_ref(&pool, &fresh_hash).await, Some(0));
+        let probe = std::slice::from_ref(&fresh_hash);
+        // A restart at 99% used to upload everything again. Only the sender
+        // can negotiate the still-uncommitted bytes, and only for uploads.
+        let other = Uuid::new_v4();
+        assert!(
+            svc.claimable_upload_chunks(user, probe)
+                .await
+                .unwrap()
+                .contains(&fresh_hash)
+        );
+        assert!(
+            svc.claimable_upload_chunks(other, probe)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            svc.pin_claimable_chunks(other, probe)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // A second live reference used to make even a freshly uploaded chunk
+        // unclaimable on every retry. A receipt only authorizes its sender.
+        let first = svc.pin_claimable_chunks(user, probe).await.unwrap();
+        assert!(first.contains(&fresh_hash));
+        assert!(
+            svc.pin_claimable_chunks(user, probe)
+                .await
+                .unwrap()
+                .contains(&fresh_hash)
+        );
+        assert!(svc.claimable_chunks(user, probe).await.unwrap().is_empty());
+        svc.release_pinned_chunks(probe).await;
+        svc.release_pinned_chunks(probe).await;
+        sqlx::query("UPDATE storage.delta_chunk_uploads SET expires_at = now() - interval '1 minute' WHERE hash = $1")
+            .bind(&fresh_hash)
+            .execute(pool.as_ref()).await.unwrap();
+        assert!(
+            svc.claimable_upload_chunks(user, probe)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query(
+            "UPDATE storage.blobs SET orphaned_at = now() - interval '3 hours' WHERE hash = $1",
+        )
+        .bind(&fresh_hash)
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+        svc.garbage_collect().await.expect("GC after expiry");
+        assert_eq!(blob_ref(&pool, &fresh_hash).await, None);
+        drain_one(&svc, &pool, &fresh_hash).await;
+        assert!(!queued_for_deletion(&pool, &fresh_hash).await);
         cleanup(&pool, &file_hash, file_id, &[fresh_hash]).await;
     }
 
@@ -6517,6 +6670,11 @@ mod delta_upload_integration_tests {
             svc.hash_chunk_sequence(lying, 0).await.is_err(),
             "size lie must fail verification"
         );
+
+        // Prefetch must stop before buffering more than the advertised size.
+        let mut too_small = sequence;
+        too_small[0].1 -= 1;
+        assert!(svc.hash_chunk_sequence(too_small, 0).await.is_err());
 
         cleanup(&pool, &file_hash, file_id, &[]).await;
     }

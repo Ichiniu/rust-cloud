@@ -34,7 +34,8 @@
 		instantUploadOwned,
 		resolveOwnedHashes,
 		throwFromDedupAnswer,
-		tryDeltaUpload
+		tryDeltaUpload,
+		type DeltaUploadState
 	} from '$lib/api/endpoints/deltaUpload';
 	import {
 		acquireUploadGuard,
@@ -668,7 +669,7 @@
 		report: (frac: number) => void,
 		ownedHash: string | null,
 		signal?: AbortSignal,
-		onStatus?: (state: 'uploading' | 'waiting_network') => void,
+		onStatus?: (state: DeltaUploadState) => void,
 		onBytes?: (wireBytes: number, accountedBytes: number) => void
 	): Promise<number> {
 		if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
@@ -714,7 +715,7 @@
 		report: (frac: number) => void,
 		ownedHash: string | null,
 		signal?: AbortSignal,
-		onStatus?: (state: 'uploading' | 'waiting_network') => void,
+		onStatus?: (state: DeltaUploadState) => void,
 		onBytes?: (wireBytes: number, accountedBytes: number) => void,
 		onReset?: () => void
 	): Promise<number> {
@@ -744,7 +745,7 @@
 		} catch (e) {
 			if (signal?.aborted) throw e;
 			if ((e as { isQuota?: boolean } | null)?.isQuota) throw e;
-			onStatus?.('waiting_network');
+			onStatus?.(navigator.onLine === false ? 'waiting_network' : 'waiting_server');
 			await waitWhileOffline(signal);
 			if (signal?.aborted) throw signal.reason ?? new Error('upload cancelled');
 			onStatus?.('uploading');
@@ -834,22 +835,33 @@
 		let firstError: unknown = undefined;
 		let completed = 0;
 		let next = 0;
-		let waitingNetworkCount = 0;
-		const speed = new UploadSpeedTracker(
-			items.reduce((sum, it) => sum + (it.file.size || 0), 0)
-		);
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to this batch, refresh() publishes changes
+		const phases = new Map<number, DeltaUploadState>();
+		const speed = new UploadSpeedTracker(items.reduce((sum, it) => sum + (it.file.size || 0), 0));
 
 		const refresh = () => {
-			const pct = Math.round((progressSum / total) * 100);
+			const pct = Math.min(completed === total ? 100 : 99, Math.round((progressSum / total) * 100));
+			const active = new Set(phases.values());
 			let text: string;
-			if (waitingNetworkCount > 0) {
+			if (active.has('rate_limited')) {
+				text = t(
+					'files.upload_rate_limited',
+					'Server request limit reached. Retrying automatically…'
+				);
+			} else if (active.has('waiting_server')) {
+				text = t('files.upload_waiting_server', 'Server temporarily unavailable. Retrying…');
+			} else if (active.has('waiting_network')) {
 				text = t(
 					'files.upload_waiting_network',
 					{ progress: pct },
 					`Waiting for connection (${pct}%)…`
 				);
+			} else if (active.has('recovering')) {
+				text = t('files.upload_recovering', 'Resending missing parts…');
+			} else if (active.has('verifying')) {
+				text = t('files.upload_verifying', 'Verifying file on server…');
 			} else {
-				const baseLabel = label(Math.round(progressSum));
+				const baseLabel = label(completed);
 				const stats = pct < 100 ? speed.summary() : null;
 				text = stats ? `${baseLabel} • ${stats}` : baseLabel;
 			}
@@ -861,16 +873,13 @@
 				if (signal.aborted) return;
 				const i = next++;
 				const { file, folderId } = items[i];
-				let isWaiting = false;
-				const onStatus = (state: 'uploading' | 'waiting_network') => {
-					const nextWaiting = state === 'waiting_network';
-					if (nextWaiting !== isWaiting) {
-						isWaiting = nextWaiting;
-						waitingNetworkCount += nextWaiting ? 1 : -1;
-						if (waitingNetworkCount > 0) speed.pause();
-						else speed.resume();
-						refresh();
-					}
+				const onStatus = (state: DeltaUploadState) => {
+					if ((phases.get(i) ?? 'uploading') === state) return;
+					if (state === 'uploading') phases.delete(i);
+					else phases.set(i, state);
+					if (phases.size > 0) speed.pause();
+					else speed.resume();
+					refresh();
 				};
 				const report = (f: number) => {
 					if (!Number.isNaN(f)) {
@@ -905,11 +914,7 @@
 					// work so we don't fire hundreds of doomed uploads.
 					if ((e as { isQuota?: boolean } | null)?.isQuota) next = total;
 				} finally {
-					if (isWaiting) {
-						isWaiting = false;
-						waitingNetworkCount = Math.max(0, waitingNetworkCount - 1);
-						if (waitingNetworkCount === 0) speed.resume();
-					}
+					if (phases.delete(i) && phases.size === 0) speed.resume();
 					if (!signal.aborted) {
 						speed.completeFile(i, file.size || 0);
 						progressSum += 1 - frac[i];

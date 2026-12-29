@@ -32,7 +32,7 @@ use crate::common::di::AppState;
 use crate::common::errors::DomainError;
 use crate::infrastructure::services::blob_handler::CDC_MAX_CHUNK;
 use crate::interfaces::errors::AppError;
-use crate::interfaces::middleware::auth::AuthUser;
+use crate::interfaces::middleware::{auth::AuthUser, rate_limit::DeltaRateLimiter};
 use http_body_util::BodyStream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -72,24 +72,22 @@ pub struct DeltaNotAvailableResponse {
 }
 
 /// Per-caller flood guard shared by the delta endpoints.
-fn check_rate_limit(state: &Arc<AppState>, auth_user: &AuthUser) -> Result<(), AppError> {
-    if state
-        .delta_upload_rate_limiter
-        .check_and_increment(&auth_user.id.to_string())
-        .is_err()
-    {
+fn check_rate_limit(limiter: &DeltaRateLimiter, caller_id: Uuid) -> axum::response::Result<()> {
+    if let Err(retry_after) = limiter.check(caller_id) {
         tracing::info!(
             target: "audit",
             event = "delta_upload.rejected",
             reason = "rate_limited",
-            caller_id = %auth_user.id,
+            caller_id = %caller_id,
+            retry_after,
             "👮🏻‍♂️ Delta upload rejected: per-caller rate limit exceeded",
         );
-        return Err(AppError::new(
+        let error = AppError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many delta-upload requests; please retry shortly",
             "RateLimited",
-        ));
+        );
+        return Err(([(header::RETRY_AFTER, retry_after.to_string())], error).into());
     }
     Ok(())
 }
@@ -185,8 +183,8 @@ pub async fn delta_negotiate(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
     Json(request): Json<DeltaNegotiateRequest>,
-) -> Result<impl IntoResponse, AppError> {
-    check_rate_limit(&state, &auth_user)?;
+) -> axum::response::Result<impl IntoResponse> {
+    check_rate_limit(&state.delta_upload_rate_limiter, auth_user.id)?;
     let response = state
         .applications
         .delta_upload_service
@@ -213,13 +211,13 @@ pub async fn delta_upload_chunks(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
     body: Body,
-) -> Result<impl IntoResponse, AppError> {
-    check_rate_limit(&state, &auth_user)?;
+) -> axum::response::Result<impl IntoResponse> {
+    check_rate_limit(&state.delta_upload_rate_limiter, auth_user.id)?;
     let frames = parse_chunk_frames(body, state.core.config.storage.chunk_max_bytes);
     let response = state
         .applications
         .delta_upload_service
-        .receive_chunks(frames)
+        .receive_chunks(auth_user.id, frames)
         .await
         .map_err(AppError::from)?;
     Ok(Json(response))
@@ -283,8 +281,8 @@ pub async fn delta_commit(
     headers: HeaderMap,
     Query(query): Query<DeltaCommitQuery>,
     Json(request): Json<DeltaCommitRequest>,
-) -> Result<Response, AppError> {
-    check_rate_limit(&state, &auth_user)?;
+) -> axum::response::Result<Response> {
+    check_rate_limit(&state.delta_upload_rate_limiter, auth_user.id)?;
     let use_async = prefers_async_commit(&headers, &query);
 
     if use_async {
@@ -352,8 +350,8 @@ pub async fn delta_commit_status(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
     Path(job_id): Path<Uuid>,
-) -> Result<Response, AppError> {
-    check_rate_limit(&state, &auth_user)?;
+) -> axum::response::Result<Response> {
+    check_rate_limit(&state.delta_upload_rate_limiter, auth_user.id)?;
     let outcome = state
         .applications
         .delta_upload_service
@@ -398,8 +396,8 @@ pub async fn delta_file_manifest(
     auth_user: AuthUser,
     Path(file_id): Path<String>,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
-    check_rate_limit(&state, &auth_user)?;
+) -> axum::response::Result<Response> {
+    check_rate_limit(&state.delta_upload_rate_limiter, auth_user.id)?;
     let manifest = state
         .applications
         .delta_upload_service
@@ -450,8 +448,8 @@ pub async fn delta_download_chunks(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
     Json(request): Json<DeltaDownloadRequest>,
-) -> Result<Response, AppError> {
-    check_rate_limit(&state, &auth_user)?;
+) -> axum::response::Result<Response> {
+    check_rate_limit(&state.delta_upload_rate_limiter, auth_user.id)?;
     let service = state.applications.delta_upload_service.clone();
     let outcome = service
         .authorize_chunk_download_with_perms(auth_user.id, &request)
@@ -513,6 +511,27 @@ pub async fn delta_download_chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A 429 during recovery must carry the wait and the existing API error shape.
+    #[tokio::test]
+    async fn delta_rate_limit_returns_retry_after() {
+        let limiter = DeltaRateLimiter::new(1, 60, 100);
+        let user = Uuid::new_v4();
+        assert!(check_rate_limit(&limiter, user).is_ok());
+        let response = check_rate_limit(&limiter, user).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let seconds: u64 = response.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=60).contains(&seconds));
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error_type"], "RateLimited");
+    }
 
     /// Encode frames the way a client would.
     fn encode(frames: &[&[u8]]) -> Vec<u8> {

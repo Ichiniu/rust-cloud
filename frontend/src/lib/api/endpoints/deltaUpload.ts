@@ -42,7 +42,7 @@ export const DELTA_UPLOAD_MIN_SIZE = 8 * 1024 * 1024;
  *  instead of throwing multi-GB payloads at `/api/files/upload`. */
 const DIRECT_UPLOAD_FALLBACK_MAX_BYTES = 90 * 1024 * 1024;
 
-const WORKER_CACHE_BUSTER = '20261205';
+const WORKER_CACHE_BUSTER = '20261212';
 const DELTA_WORKER_URL = `${base}/workers/deltaWorker.js?v=${WORKER_CACHE_BUSTER}`;
 const DELTA_TIMEOUT_BASE_MS = 120_000;
 const DELTA_TIMEOUT_PER_GB_MS = 600_000;
@@ -110,9 +110,16 @@ interface LogMsg {
 interface HeartbeatMsg {
 	type: 'heartbeat';
 }
+export type DeltaUploadState =
+	| 'uploading'
+	| 'waiting_network'
+	| 'waiting_server'
+	| 'rate_limited'
+	| 'verifying'
+	| 'recovering';
 interface StatusMsg {
 	type: 'status';
-	state: 'uploading' | 'waiting_network';
+	state: DeltaUploadState;
 }
 interface RefreshAuthMsg {
 	type: 'refresh-auth';
@@ -136,7 +143,7 @@ export function tryDeltaUpload(
 	folderId: string | null | undefined,
 	onProgress?: (pct: number) => void,
 	signal?: AbortSignal,
-	onStatus?: (state: 'uploading' | 'waiting_network') => void,
+	onStatus?: (state: DeltaUploadState) => void,
 	onBytes?: (uploadedBytes: number, reusedBytes: number) => void
 ): Promise<DeltaUploadAnswer | null> {
 	const id = newUploadId();
@@ -183,6 +190,7 @@ export function tryDeltaUpload(
 		const sizeGB = file.size / (1024 * 1024 * 1024);
 		const timeoutMs = DELTA_TIMEOUT_BASE_MS + Math.ceil(sizeGB) * DELTA_TIMEOUT_PER_GB_MS;
 		let savedBytes = 0;
+		let state: DeltaUploadState = 'uploading';
 
 		let timer: ReturnType<typeof setTimeout>;
 		let stallTimer: ReturnType<typeof setTimeout>;
@@ -293,9 +301,12 @@ export function tryDeltaUpload(
 			const msg = event.data;
 			if (msg.type === 'heartbeat') {
 				armTimeout();
+				// Keep the Files page's outer inactivity timer alive during verification.
+				onStatus?.(state);
 				return;
 			}
 			if (msg.type === 'status') {
+				state = msg.state;
 				armTimeout();
 				onStatus?.(msg.state);
 				return;

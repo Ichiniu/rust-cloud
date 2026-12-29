@@ -153,7 +153,8 @@ describe('tryDeltaUpload (delta worker)', () => {
 		expect(await p).toBeNull();
 	});
 
-	it('forwards waiting_network and uploading status messages to onStatus', async () => {
+	// A slow verification kept the worker alive but the page's own timer could retry the file.
+	it('forwards status and repeats the current phase on a verification heartbeat', async () => {
 		const onStatus = vi.fn();
 		const onBytes = vi.fn();
 		const p = tryDeltaUpload(bigFile(), 'folder', undefined, undefined, onStatus, onBytes);
@@ -161,9 +162,16 @@ describe('tryDeltaUpload (delta worker)', () => {
 		lastWorker!.emit({ type: 'progress', reusedBytes: 128, uploadedBytes: 256, totalBytes: 1000 });
 		lastWorker!.emit({ type: 'status', state: 'waiting_network' });
 		lastWorker!.emit({ type: 'status', state: 'uploading' });
+		lastWorker!.emit({ type: 'status', state: 'verifying' });
+		lastWorker!.emit({ type: 'heartbeat' });
 		lastWorker!.emit({ type: 'done', status: 201, body: {} });
 		await p;
-		expect(onStatus.mock.calls.map((c) => c[0])).toEqual(['waiting_network', 'uploading']);
+		expect(onStatus.mock.calls.map((c) => c[0])).toEqual([
+			'waiting_network',
+			'uploading',
+			'verifying',
+			'verifying'
+		]);
 		expect(onBytes).toHaveBeenCalledWith(256, 128);
 	});
 

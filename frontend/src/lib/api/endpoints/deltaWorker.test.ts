@@ -12,6 +12,7 @@ interface WorkerMessage {
 	state?: string;
 	reason?: string;
 	uploadedBytes?: number;
+	reusedBytes?: number;
 }
 
 interface Scenario {
@@ -25,6 +26,8 @@ interface Scenario {
 	failFirstPutWith401?: boolean;
 	failFirstPutWith403?: boolean;
 	failFirstPutWith499?: boolean;
+	putFailures?: number[];
+	retryAfter?: string;
 	asyncCommitPolls?: number;
 }
 
@@ -41,6 +44,8 @@ async function runWorker({
 	failFirstPutWith401 = false,
 	failFirstPutWith403 = false,
 	failFirstPutWith499 = false,
+	putFailures = [],
+	retryAfter,
 	asyncCommitPolls = 0
 }: Scenario = {}) {
 	const chunks = sizes.map((size, i) => [`hash-${i}`, size] as const);
@@ -49,6 +54,8 @@ async function runWorker({
 	const messages: WorkerMessage[] = [];
 	const puts: { url: string; frames: number[][]; bytes: number; headers: HeadersInit }[] = [];
 	const requests: string[] = [];
+	const delays: number[] = [];
+	let clock = Date.now();
 	let commits = 0;
 	let putAttempts = 0;
 	const scope: {
@@ -70,12 +77,19 @@ async function runWorker({
 	};
 
 	// Fast timer shim when exercising retry backoff so tests stay sub-millisecond.
-	const testSetTimeout =
-		failFirstPutWithNetwork ||
-		failFirstPutWith401 ||
-		failFirstPutWith403 ||
-		failFirstPutWith499 ||
-		asyncCommitPolls > 0
+	const testSetTimeout = putFailures.length
+		? (fn: () => void, ms: number) => {
+				delays.push(ms);
+				return setTimeout(() => {
+					clock += ms;
+					fn();
+				}, 1);
+			}
+		: failFirstPutWithNetwork ||
+			  failFirstPutWith401 ||
+			  failFirstPutWith403 ||
+			  failFirstPutWith499 ||
+			  asyncCommitPolls > 0
 			? (fn: () => void) => setTimeout(fn, 1)
 			: setTimeout;
 
@@ -87,6 +101,7 @@ async function runWorker({
 	expect(workerSource.split(importExpression)).toHaveLength(2);
 	runInNewContext(workerSource.replace(importExpression, 'await loadTestWasm(WASM_GLUE_URL)'), {
 		self: scope,
+		Date: putFailures.length ? { now: () => clock, parse: Date.parse } : Date,
 		setInterval,
 		clearInterval,
 		setTimeout: testSetTimeout,
@@ -113,6 +128,13 @@ async function runWorker({
 			}
 			if (url.endsWith('/chunks')) {
 				putAttempts++;
+				const status = putFailures[putAttempts - 1];
+				if (status) {
+					return new Response(null, {
+						status,
+						headers: retryAfter ? { 'Retry-After': retryAfter } : {}
+					});
+				}
 				if (failFirstPutWithNetwork && putAttempts === 1) {
 					throw new TypeError('Failed to fetch');
 				}
@@ -160,6 +182,9 @@ async function runWorker({
 				if (statusPolls <= asyncCommitPolls) {
 					return Response.json({ job_id: 'job-123', status: 'pending' }, { status: 202 });
 				}
+				if (recovery) {
+					return Response.json({ still_missing: recovery }, { status: 409 });
+				}
 				return Response.json({}, { status: 201 });
 			}
 			throw new Error(`Unexpected request: ${url}`);
@@ -168,10 +193,56 @@ async function runWorker({
 	await scope.onmessage!({
 		data: { file, folderId: 'folder', name: file.name, csrfToken: 'csrf', uploadBatchBytes: limit }
 	});
-	return { puts, messages, commits, requests, contents };
+	return { puts, messages, commits, requests, contents, delays };
 }
 
 describe('delta worker request bounds', () => {
+	// Production recovered missing chunks at 99%, then a 502 followed by
+	// repeated 429s kept the connection banner up and restarted the limiter.
+	it.each(['75', undefined])('respects recovery cooldown (Retry-After %s)', async (retryAfter) => {
+		const { messages, delays, puts, commits } = await runWorker({
+			sizes: [4],
+			putFailures: [502, 429, 429],
+			retryAfter
+		});
+		const states = messages.filter((m) => m.type === 'status').map((m) => m.state);
+		expect(states).toEqual([
+			'verifying',
+			'recovering',
+			'waiting_server',
+			'rate_limited',
+			'recovering',
+			'rate_limited',
+			'recovering',
+			'verifying'
+		]);
+		const wait = retryAfter ? 75_000 : 61_000;
+		expect(delays).toEqual([2000, wait, wait]);
+		expect(puts).toHaveLength(1);
+		expect(commits).toBe(2);
+		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201 });
+	});
+
+	// A poll can return 409 after a long verification. Recovered bytes used
+	// to count as both uploaded and saved, inflating the final dedup report.
+	it('recovers a background conflict without double counting reused bytes', async () => {
+		const { messages, commits, puts } = await runWorker({
+			asyncCommitPolls: 2,
+			recovery: ['hash-3', 'hash-3'],
+			putFailures: [502, 429],
+			retryAfter: '60'
+		});
+		expect(commits).toBe(2);
+		expect(puts).toHaveLength(1);
+		expect(puts[0].frames).toEqual([[4, 4, 4, 4]]);
+		expect(messages.at(-1)).toMatchObject({
+			type: 'done',
+			status: 201,
+			uploadedBytes: 4,
+			reusedBytes: 16
+		});
+	});
+
 	it.each([true, false])(
 		'accounts for frame headers during initialMissing=%s uploads',
 		async (initialMissing) => {
@@ -259,8 +330,7 @@ describe('delta worker request bounds', () => {
 			failFirstPutWithNetwork: true
 		});
 		const statuses = messages.filter((m) => m.type === 'status').map((m) => m.state);
-		expect(statuses).toContain('waiting_network');
-		expect(statuses.at(-1)).toBe('uploading');
+		expect(statuses).toEqual(['waiting_network', 'waiting_server', 'uploading', 'verifying']);
 		expect(puts).toHaveLength(3);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});

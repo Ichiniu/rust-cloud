@@ -49,21 +49,25 @@ be able to hold the worst case (cap × concurrent sessions).
 
 | Variable | Default | What it caps | When it fires |
 |---|---|---|---|
-| `OXICLOUD_MAX_UPLOAD_SIZE` | 10 GB | **Whole-file ceiling.** Applies to both direct PUT (per-body) and chunked uploads (declared `total_size`). The absolute upper bound on any single file in OxiCloud. | Chunked: at `POST /api/uploads` against the JSON-declared `total_size`, before any chunk is uploaded. Direct PUT: indirectly via `OXICLOUD_DIRECT_PUT_MAX_BYTES`, which is expected to be ≤ `OXICLOUD_MAX_UPLOAD_SIZE`. |
+| `OXICLOUD_MAX_UPLOAD_SIZE` | 200 GiB on 64-bit, 1 GiB on 32-bit | **Whole-file ceiling.** | Resumable sessions check `total_size` at `POST /api/uploads`. Delta uploads check the full manifest at commit. Keep `OXICLOUD_DIRECT_PUT_MAX_BYTES` ≤ `OXICLOUD_MAX_UPLOAD_SIZE`. |
 | `OXICLOUD_DIRECT_PUT_MAX_BYTES` | 1 GiB | **Non-chunked PUT body.** Per-request cap for `PUT /webdav/...` and `PUT /remote.php/dav/files/.../...`. Set below `OXICLOUD_MAX_UPLOAD_SIZE` so larger files are pushed onto the chunked protocol — which is resumable on failure. | During body streaming, as a per-frame accumulator. Excess → 413 with a "use chunked upload" hint. |
 | `OXICLOUD_CHUNK_MAX_BYTES` | 100 MB | **Per-chunk body** in a chunked-upload session (`PATCH /api/uploads/{id}` or `PUT /remote.php/dav/uploads/.../chunk`). Independent of the whole-file cap — a 5 GB file in 100 MB chunks is 50 PATCHes each bounded by this. | During chunk-body streaming. Excess → 413. |
 
 ### Recommendation: prefer chunked uploads for large files
 
 The defaults (`OXICLOUD_DIRECT_PUT_MAX_BYTES` = 1 GiB, well below
-`OXICLOUD_MAX_UPLOAD_SIZE` = 10 GB) are deliberately asymmetric.
+`OXICLOUD_MAX_UPLOAD_SIZE` = 200 GiB on 64-bit) are deliberately asymmetric.
 Files between those two caps can only succeed via the chunked
 protocol. The reason is **resilience**: a direct PUT at 95 % of 5 GB
 that drops loses everything (the partially ingested chunks are
 reclaimed by GC, but the client must restart from byte 0). The same
 drop on a chunked upload loses one ~5 MB chunk; the client retries
 that chunk and continues. NextCloud desktop and the OxiCloud web UI
-already switch to chunked at ~10 MB (`CHUNKED_UPLOAD_THRESHOLD`).
+both support chunked uploads. The web UI uses [delta uploads](../delta-upload-protocol.md)
+from 8 MiB. Check remaining user and drive quotas before a large transfer.
+The reverse proxy must accept the JSON manifest as well as the chunk PUTs.
+For example, an 80 GiB file split into 327,680 chunks needs about 27 MB
+for the manifest alone. The actual chunk count depends on file contents.
 
 ### Disk sizing
 
@@ -83,7 +87,7 @@ of the caps. **Disk space** scales with the caps:
 
 | Settings | Chunked worst case (5 sessions) | Safe on 4 GB volume? |
 |---|---|---|
-| Defaults: `OXICLOUD_MAX_UPLOAD_SIZE`=10 GB | 50 GB | ❌ overflows |
+| 64-bit default `OXICLOUD_MAX_UPLOAD_SIZE`=200 GiB | 1,000 GiB | ❌ overflows |
 | `OXICLOUD_MAX_UPLOAD_SIZE`=500 MB | 2.5 GB | ✅ fits |
 
 ### Don't put `OXICLOUD_CHUNK_DIR` on tmpfs
@@ -176,7 +180,7 @@ Boot the server with `RUST_LOG=info` and the first lines after the
 banner include:
 
 ```
-oxicloud: Upload limits loaded from config max_upload_size_mb=10240 chunk_max_bytes_mb=100
+oxicloud: Upload limits loaded from config max_upload_size_mb=204800 chunk_max_bytes_mb=100
 ```
 
 That confirms the upload-cap env vars were read. To confirm

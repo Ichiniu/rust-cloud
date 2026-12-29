@@ -2827,7 +2827,7 @@ impl AppServiceFactory {
                 ),
             ),
             delta_upload_rate_limiter: Arc::new(
-                crate::interfaces::middleware::rate_limit::RateLimiter::new(
+                crate::interfaces::middleware::rate_limit::DeltaRateLimiter::new(
                     self.config.auth.rate_limit.delta_upload_max_requests,
                     self.config.auth.rate_limit.delta_upload_window_secs,
                     50_000,
@@ -4476,7 +4476,7 @@ pub struct AppState {
     pub user_profile_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::RateLimiter>,
     /// Per-caller flood guard for the delta-upload endpoints
     /// (negotiate / chunks / commit share one budget).
-    pub delta_upload_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::RateLimiter>,
+    pub delta_upload_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::DeltaRateLimiter>,
     /// Per-sharer ceiling on `POST /api/grants` invitations whose
     /// subject is `{ type: "email" }`. 50 per hour keyed on
     /// `caller_id`. Anonymous attackers can't reach this code path
