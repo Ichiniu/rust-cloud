@@ -215,6 +215,37 @@ Two rules apply to every proxy setup:
    reconstructs the browser-visible URL from them; without them every bound
    request fails with `dpop.verify_failed reason=wrong_htu`.
 
+### Direct LAN transfers with a public tunnel
+
+Use the same HTTPS hostname inside and outside the LAN. Local DNS can
+then send uploads and downloads directly to the reverse proxy while
+public DNS continues to point to the tunnel.
+
+1. Reserve the server's wired LAN address. Configure the proxy's HTTPS
+   route for `cloud.example.com` to the OxiCloud service on its internal
+   HTTP port (default 8086), with the forwarded headers above. Restrict
+   the listener to trusted networks. If a tunnel enforces access policies,
+   provide equivalent protection before enabling a direct route.
+2. Install a browser-trusted certificate for that hostname at the proxy.
+   An ACME DNS-01 challenge with automated renewal works without opening
+   public ports. The tunnel provider's edge certificate only covers the
+   public route. Browsers do not normally trust Cloudflare Origin CA.
+3. Test from a LAN client before changing DNS. Substitute your hostname
+   and LAN address in the command below. On Windows use `curl.exe`.
+
+   ```sh
+   curl --noproxy "*" --resolve "cloud.example.com:443:192.168.1.10" --fail --show-error --silent https://cloud.example.com/ready
+   ```
+
+   Require a valid certificate and the OxiCloud response
+   `{"status":"ok","db":"ok"}`. A certificate warning, login page or
+   proxy default page means the route still needs attention.
+4. After active transfers finish, override the hostname in LAN DNS only.
+   Check that both IPv4 and IPv6 lookups use the intended local route.
+   Test a new upload and download, compare the files, and check the
+   browser's remote address. Removing the local override restores the
+   public path.
+
 ### Traefik (Docker Compose, same host)
 
 For a deployment where Traefik and OxiCloud run as containers on the same Docker host, the clean shape is a `docker-compose.override.yml` that attaches OxiCloud to Traefik's external network, drops the host port exposure, and adds the router labels. The base `docker-compose.yml` stays untouched.

@@ -2263,6 +2263,15 @@ export type EmailDto = {
     type: string;
 };
 
+export type ExtractZipRequest = {
+    folder_name: string;
+};
+
+export type ExtractionStatus = {
+    folder_id?: string | null;
+    job_id: string;
+};
+
 /**
  * One face box within a photo (for tagging overlays in the lightbox).
  */
@@ -12024,6 +12033,52 @@ export type DeltaNegotiateResponses = {
 
 export type DeltaNegotiateResponse2 = DeltaNegotiateResponses[keyof DeltaNegotiateResponses];
 
+export type ExtractionStatusData = {
+    body?: never;
+    path: {
+        /**
+         * Extraction job ID
+         */
+        job_id: string;
+    };
+    query?: never;
+    url: '/api/files/extractions/{job_id}';
+};
+
+export type ExtractionStatusErrors = {
+    /**
+     * Invalid or unsupported archive
+     */
+    400: ApiErrorBody;
+    /**
+     * Job unavailable
+     */
+    404: ApiErrorBody;
+    /**
+     * Destination already exists
+     */
+    409: ApiErrorBody;
+    /**
+     * Storage quota exceeded
+     */
+    507: ApiErrorBody;
+};
+
+export type ExtractionStatusError = ExtractionStatusErrors[keyof ExtractionStatusErrors];
+
+export type ExtractionStatusResponses = {
+    /**
+     * Extraction finished
+     */
+    200: ExtractionStatus;
+    /**
+     * Extraction running
+     */
+    202: ExtractionStatus;
+};
+
+export type ExtractionStatusResponse = ExtractionStatusResponses[keyof ExtractionStatusResponses];
+
 export type ListRecentChangesData = {
     body?: never;
     path?: never;
@@ -12216,6 +12271,44 @@ export type DownloadFileResponses = {
 };
 
 export type DownloadFileResponse = DownloadFileResponses[keyof DownloadFileResponses];
+
+export type ExtractZipData = {
+    body: ExtractZipRequest;
+    path: {
+        /**
+         * ZIP file ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/extract';
+};
+
+export type ExtractZipErrors = {
+    /**
+     * Invalid ZIP or folder name
+     */
+    400: ApiErrorBody;
+    /**
+     * File or destination unavailable
+     */
+    404: ApiErrorBody;
+    /**
+     * Extraction workers busy
+     */
+    409: ApiErrorBody;
+};
+
+export type ExtractZipError = ExtractZipErrors[keyof ExtractZipErrors];
+
+export type ExtractZipResponses = {
+    /**
+     * Extraction started
+     */
+    202: ExtractionStatus;
+};
+
+export type ExtractZipResponse = ExtractZipResponses[keyof ExtractZipResponses];
 
 export type DeltaFileManifestData = {
     body?: never;

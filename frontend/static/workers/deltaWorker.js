@@ -34,8 +34,7 @@ const SLICE_BYTES = 8 * 1024 * 1024;
 const NEGOTIATE_BATCH = 512;
 /** Default maximum size of a PUT body, including chunk-frame headers.
  *  A chunk is indivisible: one frame larger than the limit travels alone.
- *  8 MiB keeps each PUT well under Cloudflare's 100 s timeout even on slow
- *  HDD servers, while UPLOAD_CONCURRENCY = 3 lanes recover the throughput. */
+ *  A timed-out PUT can be retried in smaller groups of whole frames. */
 const UPLOAD_BATCH_BYTES_DEFAULT = 8 * 1024 * 1024;
 /** Reclaim consumed queue slots periodically. A head cursor makes dequeue O(1);
  *  compaction bounds the backing array when hashing stays ahead of the network. */
@@ -53,7 +52,8 @@ const CHUNK_PUT_MAX_RETRIES = 5;
 /** Maximum time (ms) a single request waits for network recovery before giving up (12 hours). */
 const MAX_NETWORK_WAIT_MS = 12 * 60 * 60 * 1000;
 /** HTTP status codes indicating a temporary server or gateway failure. */
-const TRANSIENT_HTTP_STATUSES = new Set([408, 499, 502, 503, 504, 520, 521, 522, 523, 524]);
+const INTERRUPTED_STATUSES = new Set([408, 499, 504, 524]);
+const TRANSIENT_HTTP_STATUSES = new Set([...INTERRUPTED_STATUSES, 502, 503, 520, 521, 522, 523]);
 
 /**
  * Typed view of the dedicated-worker global scope (jsconfig targets the
@@ -67,7 +67,7 @@ const workerScope = /** @type {any} */ (self);
 
 /**
  * One chunk occurrence, in file order.
- * @typedef {{ h: string, s: number, offset: number, reused?: boolean }} WorkerChunk
+ * @typedef {{ h: string, s: number, offset: number, reused?: boolean, uploaded?: boolean }} WorkerChunk
  */
 
 /** @returns {Promise<any>} the initialized WASM module */
@@ -222,13 +222,16 @@ workerScope.onmessage = async (event) => {
      *
      * @param {() => { url: string, init: RequestInit }} buildRequest
      * @param {string} description
+     * @param {() => Promise<Response | undefined>} [beforeReplay] Reconcile an
+     *   interrupted PUT after backoff. Return a conclusive response or retry.
      * @returns {Promise<Response>}
      */
-    const resilientFetch = (buildRequest, description) =>
+    const resilientFetch = (buildRequest, description, beforeReplay) =>
         withHeartbeat(async () => {
             const firstFailureAt = Date.now();
             const lane = Symbol();
             let authRetried = false;
+            let interrupted = false;
             try {
                 for (let attempt = 0; ; attempt++) {
                     while (retryAt > Date.now()) {
@@ -236,6 +239,13 @@ workerScope.onmessage = async (event) => {
                         await new Promise((resolve) => setTimeout(resolve, retryAt - Date.now()));
                     }
                     reportState();
+                    if (interrupted && beforeReplay) {
+                        interrupted = false;
+                        // eslint-disable-next-line no-await-in-loop -- check receipts before retransmission
+                        const result = await beforeReplay();
+                        if (result) return result;
+                        if (retryAt > Date.now()) continue;
+                    }
                     const { url, init } = buildRequest();
                     /** @type {Response} */
                     let response;
@@ -244,6 +254,7 @@ workerScope.onmessage = async (event) => {
                         response = await fetch(url, init);
                     } catch (err) {
                         if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) throw err;
+                        interrupted = true;
                         if (waiting.get(lane) !== 'waiting_network') {
                             waiting.set(lane, 'waiting_network');
                             reportState();
@@ -294,6 +305,7 @@ workerScope.onmessage = async (event) => {
 
                     if (TRANSIENT_HTTP_STATUSES.has(response.status)) {
                         if (Date.now() - firstFailureAt >= MAX_NETWORK_WAIT_MS) return response;
+                        interrupted = INTERRUPTED_STATUSES.has(response.status);
                         if (waiting.get(lane) !== 'waiting_server') {
                             waiting.set(lane, 'waiting_server');
                             reportState();
@@ -371,18 +383,50 @@ workerScope.onmessage = async (event) => {
         }
     };
 
-    /** Encode a batch of chunks as [u32 BE len][bytes] frames. */
+    /** Share the same user-scoped lookup between first negotiation and
+     * ambiguous PUT outcomes. Never interpret a malformed reply as a receipt. */
+    const fetchMissing = async (/** @type {WorkerChunk[]} */ batch) => {
+        const body = JSON.stringify({ chunks: batch.map(({ h, s }) => ({ h, s })) });
+        const response = await resilientFetch(
+            () => ({
+                url: `${BASE}/api/files/delta/negotiate`,
+                init: { method: 'POST', headers: buildMutHeaders(), body }
+            }),
+            'negotiate'
+        );
+        if (!response.ok) return { response, missing: null };
+        const { missing } = await response.json();
+        const requested = new Set(batch.map((c) => c.h));
+        if (!Array.isArray(missing) || missing.some((h) => !requested.has(h))) {
+            throw new Error('invalid missing hashes in negotiate response');
+        }
+        return { response, missing: new Set(missing) };
+    };
+
+    /** Read each contiguous range once, preserving [u32 BE len][bytes]
+     * frames and skipping any deduplicated gaps in the source file. */
     const encodeFrames = async (/** @type {WorkerChunk[]} */ batch) => {
         const total = batch.reduce((n, c) => n + 4 + c.s, 0);
         const wire = new Uint8Array(total);
         const view = new DataView(wire.buffer);
         let at = 0;
-        for (const c of batch) {
-            // eslint-disable-next-line no-await-in-loop -- sequential by design: constant RAM
-            const bytes = new Uint8Array(await file.slice(c.offset, c.offset + c.s).arrayBuffer());
-            view.setUint32(at, c.s, false);
-            wire.set(bytes, at + 4);
-            at += 4 + c.s;
+        for (let i = 0; i < batch.length;) {
+            const start = batch[i].offset;
+            let end = start + batch[i].s;
+            let next = i + 1;
+            while (next < batch.length && batch[next].offset === end) {
+                end += batch[next++].s;
+            }
+            // eslint-disable-next-line no-await-in-loop -- one bounded range at a time
+            const bytes = new Uint8Array(await file.slice(start, end).arrayBuffer());
+            if (bytes.length !== end - start) throw new Error('incomplete upload file read');
+            while (i < next) {
+                const c = batch[i++];
+                const offset = c.offset - start;
+                view.setUint32(at, c.s, false);
+                wire.set(bytes.subarray(offset, offset + c.s), at + 4);
+                at += 4 + c.s;
+            }
         }
         return wire;
     };
@@ -394,8 +438,9 @@ workerScope.onmessage = async (event) => {
      * splitting a content-addressed chunk would change the protocol.
      * @param {(WorkerChunk | undefined)[]} pending
      * @param {number} start
+     * @param {number} [budget]
      */
-    const takeBatch = (pending, start) => {
+    const takeBatch = (pending, start, budget = uploadBatchBytesEff) => {
         /** @type {WorkerChunk[]} */
         const batch = [];
         let bytes = 0;
@@ -403,7 +448,7 @@ workerScope.onmessage = async (event) => {
         while (next < pending.length) {
             const c = /** @type {WorkerChunk} */ (pending[next]);
             const frameBytes = 4 + c.s;
-            if (batch.length > 0 && bytes + frameBytes > uploadBatchBytesEff) break;
+            if (batch.length > 0 && bytes + frameBytes > budget) break;
             batch.push(c);
             bytes += frameBytes;
             next++;
@@ -411,37 +456,67 @@ workerScope.onmessage = async (event) => {
         return { batch, next };
     };
 
-    /** Send one bounded batch; count content bytes only after acknowledgement. */
-    const putBatch = async (/** @type {WorkerChunk[]} */ batch) => {
-        const wire = await encodeFrames(batch);
-        log('debug', `chunk PUT: ${batch.length} chunks, ${wire.length} bytes`);
-        const response = await resilientFetch(
-            () => ({
-                url: `${BASE}/api/files/delta/chunks`,
-                init: {
-                    method: 'PUT',
-                    headers: {
-                        'Content-Type': 'application/octet-stream',
-                        ...(currentCsrfToken ? { 'X-CSRF-Token': currentCsrfToken } : {})
-                    },
-                    body: wire
-                }
-            }),
-            'chunk PUT'
-        );
-        if (response.ok) {
-            for (const c of batch) {
-                // A 409 can overturn a reuse decision. Count that occurrence
-                // as transferred exactly once in the savings calculation.
-                if (c.reused) {
-                    reusedBytes -= c.s;
-                    c.reused = false;
-                }
-                uploadedBytes += c.s;
-            }
-            progress();
+    // Commit recovery can request an already counted hash a second time.
+    const acknowledge = (/** @type {WorkerChunk} */ c) => {
+        if (c.uploaded) return;
+        c.uploaded = true;
+        if (c.reused) {
+            reusedBytes -= c.s;
+            c.reused = false;
         }
-        return response;
+        uploadedBytes += c.s;
+    };
+
+    /** Drain one lane's bounded batch. Remove confirmed frames from the
+     * caller's private copy so an outer retry won't replay completed parts. */
+    const putBatch = async (/** @type {WorkerChunk[]} */ pending) => {
+        let budget = uploadBatchBytesEff;
+        for (;;) {
+            let { batch } = takeBatch(pending, 0, budget);
+            // eslint-disable-next-line no-await-in-loop -- keep one request per lane
+            let wire = await encodeFrames(batch);
+            log('debug', `chunk PUT: ${batch.length} chunks, ${wire.length} bytes`);
+
+            const beforeReplay = async () => {
+                const { response, missing } = await fetchMissing(batch);
+                // If all frames are now claimable, this lookup confirms the
+                // whole request. The final commit still verifies every byte.
+                if (!missing || missing.size === 0) return response;
+                if (batch.length === 1) return;
+                const retry = batch.filter((c) => missing.has(c.h));
+                for (const c of batch) {
+                    if (!missing.has(c.h)) acknowledge(c);
+                }
+                pending.splice(0, batch.length, ...retry);
+                // Reduce only the disrupted lane's current batch. Other lanes
+                // and fresh batches retain the configured throughput budget.
+                budget = Math.floor(wire.length / 2);
+                batch = takeBatch(pending, 0, budget).batch;
+                wire = await encodeFrames(batch);
+            };
+
+            // eslint-disable-next-line no-await-in-loop -- finish each split before taking the next
+            const response = await resilientFetch(
+                () => ({
+                    url: `${BASE}/api/files/delta/chunks`,
+                    init: {
+                        method: 'PUT',
+                        headers: {
+                            'Content-Type': 'application/octet-stream',
+                            ...(currentCsrfToken ? { 'X-CSRF-Token': currentCsrfToken } : {})
+                        },
+                        body: wire
+                    }
+                }),
+                'chunk PUT',
+                beforeReplay
+            );
+            if (!response.ok) return response;
+            for (const c of batch) acknowledge(c);
+            pending.splice(0, batch.length);
+            progress();
+            if (pending.length === 0) return response;
+        }
     };
 
     const uploadLoop = async () => {
@@ -517,8 +592,8 @@ workerScope.onmessage = async (event) => {
     for (let i = 0; i < UPLOAD_CONCURRENCY; i++) uploadWorkers.push(uploadLoop());
 
     // ── Negotiate stage ───────────────────────────────────────────
-    // Serialized: each negotiate awaits the previous one, so at most a single
-    // negotiate request is ever in flight per worker alongside the PUT lanes.
+    // Serialize fresh hash batches. A stalled PUT lane checks its own
+    // receipts independently so it never queues behind the rest of the file.
     /** @type {Promise<void>[]} */
     const negotiations = [];
     let negotiateTail = Promise.resolve();
@@ -527,24 +602,12 @@ workerScope.onmessage = async (event) => {
         const run = negotiateTail.then(async () => {
             if (failed) return;
             try {
-                const bodyJson = JSON.stringify({ chunks: fresh.map(({ h, s }) => ({ h, s })) });
-                const response = await resilientFetch(
-                    () => ({
-                        url: `${BASE}/api/files/delta/negotiate`,
-                        init: {
-                            method: 'POST',
-                            headers: buildMutHeaders(),
-                            body: bodyJson
-                        }
-                    }),
-                    'negotiate'
-                );
-                if (!response.ok) {
+                const { response, missing } = await fetchMissing(fresh);
+                if (!missing) {
                     failed = failed || `negotiate failed (HTTP ${response.status})`;
                     log('error', `negotiate failed (HTTP ${response.status})`);
                     return;
                 }
-                const missing = new Set(/** @type {{missing: string[]}} */ (await response.json()).missing);
                 for (const c of fresh) {
                     if (missing.has(c.h)) {
                         uploadQueue.push(c);

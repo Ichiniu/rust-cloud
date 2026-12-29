@@ -577,6 +577,7 @@ HURL_FILES=( \
   "$API_DIR/cache_header.hurl" \
   "$API_DIR/broken_pdf_resilience.hurl" \
   "$API_DIR/upload_mime_sniffing.hurl" \
+  "$API_DIR/zip_extraction.hurl" \
   "$API_DIR/user_content_xss_headers.hurl" \
   # Static web layer rather than /api: pins that a 404 under
   # `/_app/immutable/` is NOT answered with the year-long immutable

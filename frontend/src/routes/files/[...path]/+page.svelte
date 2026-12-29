@@ -23,6 +23,8 @@
 		fileDownloadUrl,
 		moveFile,
 		renameFile,
+		startZipExtraction,
+		waitForExtraction,
 		uploadFileWithProgress
 	} from '$lib/api/endpoints/files';
 	import { folderZipUrl } from '$lib/api/endpoints/folders';
@@ -1229,6 +1231,48 @@
 		pageSystemDragDepth = 0;
 	}
 
+	const extracting = new SvelteSet<string>();
+
+	async function extractZip(file: FileItem) {
+		let jobId = '';
+		const folderName = await promptDialog({
+			title: t('files.extract_zip', 'Extract ZIP'),
+			message: t(
+				'files.extract_hint',
+				'Create a new folder beside the ZIP. The original archive will be kept.'
+			),
+			defaultValue: file.name.slice(0, -4).trim() || 'Archive',
+			selectOnOpen: true,
+			confirmText: t('files.extract', 'Extract'),
+			action: async (name) => {
+				jobId = await startZipExtraction(file.id, name);
+			}
+		});
+		if (!folderName || !jobId) return;
+		extracting.add(file.id);
+		ui.notify(
+			t('files.extracting', { name: file.name }, 'Extracting {{name}} on the server…'),
+			'info'
+		);
+		try {
+			await waitForExtraction(jobId);
+			ui.notify(t('files.extracted', { name: folderName }, 'Extracted to {{name}}'), 'success');
+		} catch (err) {
+			ui.notify(
+				t(
+					'files.extract_error',
+					{ reason: errorMessage(err) },
+					'Extraction not confirmed. {{reason}} Check the destination before retrying.'
+				),
+				'error'
+			);
+		} finally {
+			extracting.delete(file.id);
+			void session.refresh();
+			if (filesStore.currentFolder === file.folder_id) await reloadAndTrackNew();
+		}
+	}
+
 	async function renameItem(kind: 'file' | 'folder', id: string, current: string) {
 		await promptDialog({
 			title: t('common.rename', 'Rename'),
@@ -2012,6 +2056,24 @@
 					if (file) openFile(file);
 				}
 			});
+			if (
+				file &&
+				/\.zip$/i.test(file.name) &&
+				!file.id.startsWith('ext:') &&
+				!currentDrive?.policies?.read_only &&
+				!extracting.has(file.id)
+			) {
+				entries.push({
+					key: 'extract-zip',
+					label: t('files.extract_zip', 'Extract ZIP'),
+					icon: 'file-archive',
+					testid: 'files-ctx-extract-zip-item',
+					onselect: () => {
+						closeContext();
+						void extractZip(file);
+					}
+				});
+			}
 			if (ctxCanEditWopi) {
 				entries.push({
 					key: 'edit',

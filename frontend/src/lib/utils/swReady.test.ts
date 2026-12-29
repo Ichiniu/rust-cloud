@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { awaitServiceWorkerReady } from './swReady';
+import { awaitServiceWorkerReady, needsWorkerReload, registerServiceWorker } from './swReady';
 
 /**
  * Regression pin: the Service Worker wait must TIME OUT.
@@ -17,6 +17,42 @@ import { awaitServiceWorkerReady } from './swReady';
  * never settles must still let the caller proceed.
  */
 describe('awaitServiceWorkerReady', () => {
+	// The getter itself can throw before login, bypassing .catch() on register().
+	it('delivers a blocked worker getter to the startup rejection handler', async () => {
+		const denied = new DOMException('Blocked', 'SecurityError');
+		vi.stubGlobal('navigator', {
+			get serviceWorker() {
+				throw denied;
+			}
+		});
+		await expect(registerServiceWorker('')).rejects.toBe(denied);
+		await expect(awaitServiceWorkerReady()).resolves.toBe(false);
+		expect(needsWorkerReload()).toBe(false);
+	});
+
+	// A blocked sessionStorage used to throw before the login splash was removed.
+	it('skips the uncontrolled-page reload without a persistent loop guard', () => {
+		vi.stubGlobal('navigator', { serviceWorker: { controller: null } });
+		vi.stubGlobal('sessionStorage', {
+			getItem: () => null,
+			setItem: () => {
+				throw new DOMException('Blocked', 'SecurityError');
+			}
+		});
+		expect(needsWorkerReload()).toBe(false);
+	});
+
+	it('reloads only once until a worker takes control', () => {
+		const serviceWorker: { controller: object | null } = { controller: null };
+		vi.stubGlobal('navigator', { serviceWorker });
+		sessionStorage.removeItem('sw-reload-once');
+		expect(needsWorkerReload()).toBe(true);
+		expect(needsWorkerReload()).toBe(false);
+		serviceWorker.controller = {};
+		expect(needsWorkerReload()).toBe(false);
+		expect(sessionStorage.getItem('sw-reload-once')).toBeNull();
+	});
+
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		vi.useRealTimers();

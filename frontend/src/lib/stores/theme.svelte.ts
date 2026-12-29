@@ -8,6 +8,8 @@
  * inline script in app.html applies the stored value before first paint;
  * this store owns runtime changes from the UI.
  */
+import { readPreference, writePreference } from '$lib/utils/localStoragePrefs';
+
 export type Theme = 'light' | 'dark' | 'auto';
 
 /**
@@ -22,8 +24,7 @@ export type Theme = 'light' | 'dark' | 'auto';
 export const THEME_STORAGE_KEY = 'oxi-theme';
 
 function readInitial(): Theme {
-	if (typeof localStorage === 'undefined') return 'auto';
-	const v = localStorage.getItem(THEME_STORAGE_KEY);
+	const v = readPreference(THEME_STORAGE_KEY);
 	return v === 'light' || v === 'dark' ? v : 'auto';
 }
 
@@ -62,10 +63,7 @@ if (typeof window !== 'undefined') {
 
 export function setTheme(theme: Theme): void {
 	store.theme = theme;
-	if (typeof localStorage !== 'undefined') {
-		if (theme === 'auto') localStorage.removeItem(THEME_STORAGE_KEY);
-		else localStorage.setItem(THEME_STORAGE_KEY, theme);
-	}
+	writePreference(THEME_STORAGE_KEY, theme === 'auto' ? null : theme);
 	apply(theme);
 }
 

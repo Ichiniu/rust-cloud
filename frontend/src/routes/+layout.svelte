@@ -15,7 +15,7 @@
 	import { session } from '$lib/stores/session.svelte';
 	import { ui } from '$lib/stores/ui.svelte';
 	import { hashUrlToPath } from '$lib/utils/hashRedirect';
-	import { awaitServiceWorkerReady } from '$lib/utils/swReady';
+	import { awaitServiceWorkerReady, needsWorkerReload } from '$lib/utils/swReady';
 	import { killLegacyServiceWorker } from '$lib/utils/killLegacyServiceWorker';
 	import { serverConfig } from '$lib/stores/serverConfig.svelte';
 	import { hydrateFromAuthenticatedBoot } from '$lib/stores/serverStatus.svelte';
@@ -137,7 +137,7 @@
 			// bound sessions in `required` mode see 401s on
 			// browser-direct URLs, the same shape as before this SW
 			// existed.
-			await awaitServiceWorkerReady();
+			const ready = await awaitServiceWorkerReady();
 			// Soft-reload once if we landed uncontrolled. Covers two
 			// cases the SW itself can't fix:
 			//   * First-ever visit — page loaded before any SW existed,
@@ -152,16 +152,9 @@
 			// — bad URL, CSP block, quota). Cleared once `controller` is
 			// set so a LATER force-refresh in the same session can also
 			// self-heal (one reload per uncontrolled-landing).
-			const SW_RELOAD_KEY = 'sw-reload-once';
-			if (!navigator.serviceWorker.controller) {
-				if (!sessionStorage.getItem(SW_RELOAD_KEY)) {
-					sessionStorage.setItem(SW_RELOAD_KEY, '1');
-					location.reload();
-					return;
-				}
-				/* reload already attempted this session — give up gracefully */
-			} else {
-				sessionStorage.removeItem(SW_RELOAD_KEY);
+			if (ready && needsWorkerReload()) {
+				location.reload();
+				return;
 			}
 		}
 

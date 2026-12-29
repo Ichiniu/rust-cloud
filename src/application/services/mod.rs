@@ -45,6 +45,7 @@ pub mod trash_service;
 pub mod user_lifecycle_service;
 pub mod wopi_lock_service;
 pub mod wopi_token_service;
+pub mod zip_extraction_service;
 
 #[cfg(test)]
 mod batch_operations_test;

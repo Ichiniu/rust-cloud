@@ -1,4 +1,5 @@
 import { fetchAsset } from '$lib/utils/assets';
+import { readPreference, writePreference } from '$lib/utils/localStoragePrefs';
 /**
  * Reactive i18n — ported from static/js/core/i18n.js.
  *
@@ -237,7 +238,7 @@ export function t(
 }
 
 export async function initI18n(): Promise<void> {
-	const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+	const saved = readPreference(STORAGE_KEY);
 	if (saved && (SUPPORTED_LOCALES as readonly string[]).includes(saved)) {
 		store.locale = saved;
 	}
@@ -259,7 +260,7 @@ export async function setLocale(locale: Locale): Promise<boolean> {
 	await loadDict(locale);
 	store.locale = locale;
 	applyHtmlLang(locale);
-	if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, locale);
+	writePreference(STORAGE_KEY, locale);
 	persistLocaleToServer(locale);
 	return true;
 }

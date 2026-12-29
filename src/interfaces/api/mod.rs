@@ -116,6 +116,8 @@ use crate::interfaces::middleware::server_status::{HeaderPayload, ProgressHeader
         handlers::file_handler::upload_file_with_thumbnails,
         handlers::file_handler::create_file_by_hash,
         handlers::delta_upload_handler::delta_negotiate,
+        handlers::zip_extraction_handler::extract_zip,
+        handlers::zip_extraction_handler::extraction_status,
         handlers::delta_upload_handler::delta_upload_chunks,
         handlers::delta_upload_handler::delta_commit,
         handlers::delta_upload_handler::delta_commit_status,
@@ -480,6 +482,8 @@ use crate::interfaces::middleware::server_status::{HeaderPayload, ProgressHeader
             AccessSourceSubjectKind,
             // File schemas
             FileDto,
+            handlers::zip_extraction_handler::ExtractZipRequest,
+            handlers::zip_extraction_handler::ExtractionStatus,
             // Delta-upload schemas
             crate::application::services::delta_upload_service::DeltaChunkRef,
             crate::application::services::delta_upload_service::DeltaNegotiateRequest,

@@ -71,7 +71,6 @@ export function releaseUploadGuard(): void {
 // ── sessionStorage register ──────────────────────────────────────────
 
 function readAll(): InterruptedRecord[] {
-	if (typeof sessionStorage === 'undefined') return [];
 	try {
 		const raw = sessionStorage.getItem(STORAGE_KEY);
 		if (!raw) return [];
@@ -83,7 +82,6 @@ function readAll(): InterruptedRecord[] {
 }
 
 function writeAll(records: InterruptedRecord[]): void {
-	if (typeof sessionStorage === 'undefined') return;
 	try {
 		if (records.length === 0) sessionStorage.removeItem(STORAGE_KEY);
 		else sessionStorage.setItem(STORAGE_KEY, JSON.stringify(records));

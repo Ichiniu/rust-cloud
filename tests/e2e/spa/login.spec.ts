@@ -8,6 +8,24 @@ function uniq(p: string): string {
   return `${p}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 }
 
+// Restricted WebKit contexts can reject the property access itself before
+// the first route has loaded, leaving the user on the framework error page.
+test('login renders when browser storage and service workers are denied', async ({ page }) => {
+  await page.addInitScript(() => {
+    const denied = {
+      configurable: true,
+      get() {
+        throw new DOMException('Blocked by browser policy', 'SecurityError');
+      },
+    };
+    Object.defineProperty(window, 'localStorage', denied);
+    Object.defineProperty(window, 'sessionStorage', denied);
+    Object.defineProperty(navigator, 'serviceWorker', denied);
+  });
+  await page.goto('/login');
+  await expect(page.getByTestId('login-form')).toBeVisible({ timeout: 15_000 });
+});
+
 test('register a new account from the login page', async ({ page }) => {
   const u = uniq('reg');
   await page.goto('/login');

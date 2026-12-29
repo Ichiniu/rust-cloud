@@ -10,6 +10,7 @@ import { initI18n } from '$lib/i18n/index.svelte';
 import { serverConfig } from '$lib/stores/serverConfig.svelte';
 import { session } from '$lib/stores/session.svelte';
 import { seedNonceFromCookie } from '$lib/auth/dpop-proof';
+import { registerServiceWorker } from '$lib/utils/swReady';
 
 // DevTools shortcut: expose a small `oxi.*` helper on window so users
 // can toggle log levels and knobs from the browser console without
@@ -122,11 +123,9 @@ export async function init(): Promise<void> {
 		// (`/oxicloud`, no trailing slash), which falls outside the scope
 		// derived from the script URL (`/oxicloud/`). The server authorizes the
 		// widened scope with `Service-Worker-Allowed` on the script response.
-		if ('serviceWorker' in navigator) {
-			void navigator.serviceWorker
-				.register(`${base}/service-worker.js`, { type: 'module', scope: base || '/' })
-				.catch((err) => log.debug('DPoP service worker registration failed', err));
-		}
+		void registerServiceWorker(base).catch((err) =>
+			log.debug('DPoP service worker registration failed', err)
+		);
 
 		const helpers = {
 			log,

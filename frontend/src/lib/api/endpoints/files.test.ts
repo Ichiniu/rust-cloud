@@ -29,6 +29,8 @@ import { apiFetch, withBase } from '$lib/api/client';
 import {
 	uploadFile,
 	renameFile,
+	startZipExtraction,
+	waitForExtraction,
 	moveFile,
 	deleteFile,
 	fileDownloadUrl,
@@ -53,6 +55,31 @@ describe('files endpoint URL builders', () => {
 	});
 });
 describe('files endpoint mutations', () => {
+	// Starting the same extraction twice after a dropped poll can create partial duplicates.
+	it('only retries the status GET and requires a completed job', async () => {
+		vi.useFakeTimers();
+		try {
+			const pending = () => Response.json({ job_id: 'abc', folder_id: null }, { status: 202 });
+			f.mockResolvedValueOnce(pending())
+				.mockResolvedValueOnce(new Response(null, { status: 502 }))
+				.mockResolvedValueOnce(pending())
+				.mockResolvedValueOnce(Response.json({ job_id: 'abc', folder_id: 'folder' }));
+			const job = await startZipExtraction('a', 'Photos');
+			const result = waitForExtraction(job);
+			await vi.advanceTimersByTimeAsync(6000);
+			await expect(result).resolves.toBe('folder');
+			expect(f.mock.calls.map(([url]) => url)).toEqual([
+				'/api/files/a/extract',
+				...Array(3).fill('/api/files/extractions/abc')
+			]);
+			expect(f.mock.calls[0][1]).toMatchObject({
+				method: 'POST',
+				body: JSON.stringify({ folder_name: 'Photos' })
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	beforeEach(() => {
 		vi.clearAllMocks();
 		f.mockResolvedValue({ ok: true, status: 200, json: async () => ({ id: 'x' }) });

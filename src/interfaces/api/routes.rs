@@ -257,6 +257,14 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> Router<Arc<AppState>> {
 
     // Create file routes for basic operations and trash-enabled delete
     let basic_file_router = Router::new()
+        .route(
+            "/{id}/extract",
+            post(crate::interfaces::api::handlers::zip_extraction_handler::extract_zip),
+        )
+        .route(
+            "/extractions/{job_id}",
+            get(crate::interfaces::api::handlers::zip_extraction_handler::extraction_status),
+        )
         .route("/", get(list_files_query))
         .route("/upload", post(upload_file_with_thumbnails))
         .route("/by-hash", post(create_file_by_hash))

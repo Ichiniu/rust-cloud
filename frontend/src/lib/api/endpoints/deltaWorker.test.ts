@@ -25,7 +25,7 @@ interface Scenario {
 	failFirstPutWithNetwork?: boolean;
 	failFirstPutWith401?: boolean;
 	failFirstPutWith403?: boolean;
-	failFirstPutWith499?: boolean;
+	recheckMissing?: unknown;
 	putFailures?: number[];
 	retryAfter?: string;
 	asyncCommitPolls?: number;
@@ -43,7 +43,7 @@ async function runWorker({
 	failFirstPutWithNetwork = false,
 	failFirstPutWith401 = false,
 	failFirstPutWith403 = false,
-	failFirstPutWith499 = false,
+	recheckMissing,
 	putFailures = [],
 	retryAfter,
 	asyncCommitPolls = 0
@@ -51,6 +51,13 @@ async function runWorker({
 	const chunks = sizes.map((size, i) => [`hash-${i}`, size] as const);
 	const contents = sizes.map((size, i) => new Uint8Array(size).fill(i + 1));
 	const file = new File(contents, 'recovery.bin');
+	const reads: number[][] = [];
+	const slice = file.slice.bind(file);
+	file.slice = (start = 0, end = file.size) => {
+		reads.push([start, end]);
+		return slice(start, end);
+	};
+	const negotiations: string[][] = [];
 	const messages: WorkerMessage[] = [];
 	const puts: { url: string; frames: number[][]; bytes: number; headers: HeadersInit }[] = [];
 	const requests: string[] = [];
@@ -85,11 +92,7 @@ async function runWorker({
 					fn();
 				}, 1);
 			}
-		: failFirstPutWithNetwork ||
-			  failFirstPutWith401 ||
-			  failFirstPutWith403 ||
-			  failFirstPutWith499 ||
-			  asyncCommitPolls > 0
+		: failFirstPutWithNetwork || failFirstPutWith401 || failFirstPutWith403 || asyncCommitPolls > 0
 			? (fn: () => void) => setTimeout(fn, 1)
 			: setTimeout;
 
@@ -124,7 +127,13 @@ async function runWorker({
 		fetch: async (url: string, init: RequestInit) => {
 			requests.push(url);
 			if (url.endsWith('/negotiate')) {
-				return Response.json({ missing: initialMissing ? chunks.map(([h]) => h) : [] });
+				const request = JSON.parse(String(init.body)) as { chunks: { h: string }[] };
+				const hashes = request.chunks.map(({ h }) => h);
+				negotiations.push(hashes);
+				if (negotiations.length > 1) {
+					return Response.json({ missing: recheckMissing === undefined ? hashes : recheckMissing });
+				}
+				return Response.json({ missing: initialMissing ? hashes : [] });
 			}
 			if (url.endsWith('/chunks')) {
 				putAttempts++;
@@ -146,9 +155,6 @@ async function runWorker({
 				}
 				if (failFirstPutWith403 && putAttempts === 1) {
 					return new Response(null, { status: 403 });
-				}
-				if (failFirstPutWith499 && putAttempts === 1) {
-					return new Response(null, { status: 499 });
 				}
 				const wire = init.body as Uint8Array;
 				const view = new DataView(wire.buffer, wire.byteOffset, wire.byteLength);
@@ -193,7 +199,7 @@ async function runWorker({
 	await scope.onmessage!({
 		data: { file, folderId: 'folder', name: file.name, csrfToken: 'csrf', uploadBatchBytes: limit }
 	});
-	return { puts, messages, commits, requests, contents, delays };
+	return { puts, messages, commits, requests, contents, delays, reads, negotiations, putAttempts };
 }
 
 describe('delta worker request bounds', () => {
@@ -306,7 +312,13 @@ describe('delta worker request bounds', () => {
 		const { puts, messages, commits } = await runWorker({ repeatConflict: true });
 		expect(commits).toBe(3);
 		expect(puts.map((p) => p.bytes)).toEqual([16, 16, 8, 16, 16, 8]);
-		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 409 });
+		// The same recovery bytes must not push the reported transfer past file size.
+		expect(messages.at(-1)).toMatchObject({
+			type: 'done',
+			status: 409,
+			uploadedBytes: 20,
+			reusedBytes: 0
+		});
 	});
 
 	it('does not PUT an empty recovery request', async () => {
@@ -331,7 +343,9 @@ describe('delta worker request bounds', () => {
 		});
 		const statuses = messages.filter((m) => m.type === 'status').map((m) => m.state);
 		expect(statuses).toEqual(['waiting_network', 'waiting_server', 'uploading', 'verifying']);
-		expect(puts).toHaveLength(3);
+		// The interrupted two-frame PUT splits. The parallel 503 retains its original batch.
+		expect(puts.map((p) => p.bytes).sort((a, b) => a - b)).toEqual([8, 8, 8, 16]);
+		expect(puts.flatMap((p) => p.frames.map((f) => f[0])).sort()).toEqual([1, 2, 3, 4, 5]);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 
@@ -370,12 +384,82 @@ describe('delta worker request bounds', () => {
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
 
-	it('retries transient HTTP 499 proxy disconnects without failing upload', async () => {
-		const { puts, messages } = await runWorker({
-			initialMissing: true,
-			failFirstPutWith499: true
+	// On large ZIPs the worker used one File read per chunk even within a contiguous PUT.
+	it('reads only adjacent ranges together and skips gaps without changing frame order', async () => {
+		const { reads, puts, negotiations } = await runWorker({
+			limit: 64,
+			recovery: ['hash-0', 'hash-1', 'hash-3', 'hash-4']
 		});
-		expect(puts).toHaveLength(3);
+		expect(reads).toEqual([
+			[0, 20],
+			[0, 8],
+			[12, 20]
+		]);
+		expect(puts[0].frames.map((frame) => frame[0])).toEqual([1, 2, 4, 5]);
+		expect(negotiations).toHaveLength(1);
+	});
+
+	// A proxy can return 499 after the server stored the PUT. Replaying the
+	// full body wastes bandwidth even though the server has receipts for it.
+	it.each([408, 499, 504, 524])('checks only the interrupted PUT after HTTP %i', async (status) => {
+		const { puts, negotiations, messages, putAttempts, delays } = await runWorker({
+			initialMissing: true,
+			putFailures: [status],
+			recheckMissing: []
+		});
+		expect(delays).toEqual([2000]);
+		expect(negotiations[1]).toEqual(['hash-0', 'hash-1']);
+		expect(putAttempts).toBe(3);
+		expect(puts).toHaveLength(2);
 		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 20 });
 	});
+
+	// A lost acknowledgement can also occur during 409 recovery at 99%.
+	it.each([true, false])(
+		'replays just the unconfirmed frames (initialMissing=%s)',
+		async (initialMissing) => {
+			const { puts, messages, commits } = await runWorker({
+				initialMissing,
+				limit: 40,
+				putFailures: [499],
+				recheckMissing: ['hash-3', 'hash-1']
+			});
+			expect(puts.flatMap((p) => p.frames.map((f) => f[0]))).toEqual([2, 4]);
+			expect(commits).toBe(initialMissing ? 1 : 2);
+			expect(messages.at(-1)).toMatchObject({
+				type: 'done',
+				status: 201,
+				uploadedBytes: 20,
+				reusedBytes: 0
+			});
+		}
+	);
+
+	// Retrying an equally large timed-out request kept hitting the same proxy limit.
+	it('retries missing frames in smaller bounded requests after a disconnect', async () => {
+		const { puts, messages, delays } = await runWorker({
+			initialMissing: true,
+			sizes: [4, 4, 4, 4],
+			limit: 32,
+			putFailures: [499, 499]
+		});
+		expect(delays).toEqual([2000, 4000]);
+		expect(puts.every((p) => p.bytes <= 16)).toBe(true);
+		expect(puts.flatMap((p) => p.frames.map((f) => f[0]))).toEqual([1, 2, 3, 4]);
+		expect(messages.at(-1)).toMatchObject({ type: 'done', status: 201, uploadedBytes: 16 });
+	});
+
+	// A malformed missing list used to count the entire request as already stored.
+	it.each([{ missing: null }, { missing: ['unknown'] }])(
+		'rejects malformed negotiation on retry (%j)',
+		async ({ missing }) => {
+			const { messages, commits } = await runWorker({
+				limit: 40,
+				putFailures: [499],
+				recheckMissing: missing
+			});
+			expect(commits).toBe(1);
+			expect(messages.at(-1)?.type).toBe('fallback');
+		}
+	);
 });

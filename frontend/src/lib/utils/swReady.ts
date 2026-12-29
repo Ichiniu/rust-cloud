@@ -3,11 +3,36 @@
  *
  * Generous, because the wait only ever costs anything on a first-ever
  * visit — afterwards the worker is already installed and `.ready`
- * resolves in about a millisecond. And timing out early is cheap: the
- * caller reloads once when it finds the page uncontrolled, which brings a
- * slow-but-working registration under control. Timing out LATE is the
- * expensive direction, because the splash is still up. */
+ * resolves in about a millisecond. A failed registration should not
+ * cause a second wait on a redundant page reload. */
 const SW_READY_TIMEOUT_MS = 5_000;
+
+// Keep the getter inside the async boundary. A restricted WebKit context
+// can throw before register() even returns a promise for the hook to catch.
+export async function registerServiceWorker(base: string): Promise<void> {
+	if ('serviceWorker' in navigator) {
+		await navigator.serviceWorker.register(`${base}/service-worker.js`, {
+			type: 'module',
+			scope: base || '/'
+		});
+	}
+}
+
+/** Reload only if a worker is ready and the browser can persist the loop guard. */
+export function needsWorkerReload(): boolean {
+	const key = 'sw-reload-once';
+	try {
+		if (navigator.serviceWorker.controller) {
+			sessionStorage.removeItem(key);
+			return false;
+		}
+		if (sessionStorage.getItem(key)) return false;
+		sessionStorage.setItem(key, '1');
+		return sessionStorage.getItem(key) === '1';
+	} catch {
+		return false;
+	}
+}
 
 /**
  * Await Service Worker control, with a timeout, never rejecting.

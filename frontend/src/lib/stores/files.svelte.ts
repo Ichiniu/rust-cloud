@@ -5,6 +5,7 @@
  * view proves they must be shared.
  */
 import { SvelteSet } from 'svelte/reactivity';
+import { readPreference, writePreference } from '$lib/utils/localStoragePrefs';
 import type { FolderItem } from '$lib/api/types';
 import { t } from '$lib/i18n/index.svelte';
 
@@ -80,8 +81,7 @@ export type Section =
 const VIEW_KEY = 'oxi-view-mode';
 
 function readViewMode(): ViewMode {
-	if (typeof localStorage === 'undefined') return 'grid';
-	return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid';
+	return readPreference(VIEW_KEY) === 'list' ? 'list' : 'grid';
 }
 
 class FilesStore {
@@ -103,7 +103,7 @@ class FilesStore {
 
 	setViewMode(mode: ViewMode): void {
 		this.viewMode = mode;
-		if (typeof localStorage !== 'undefined') localStorage.setItem(VIEW_KEY, mode);
+		writePreference(VIEW_KEY, mode);
 	}
 
 	clearSelection(): void {

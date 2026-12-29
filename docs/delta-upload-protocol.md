@@ -82,6 +82,12 @@ chunks cannot be split into smaller frames without changing their hashes.
 Set the budget below the proxy's request limit, and allow at least the
 maximum chunk size plus four bytes at the proxy.
 
+If the connection drops or a PUT returns HTTP 408, 499, 504 or 524, the
+browser waits before negotiating just that request's hashes again. It
+skips confirmed frames and retries the remaining ones in smaller groups
+without splitting any chunk. Other concurrent requests keep their normal
+budget. The final commit still verifies the entire file.
+
 The same batching applies when a commit returns `409 still_missing`.
 Recovery validates the requested hashes against the file's manifest,
 uploads each distinct missing chunk once in bounded requests, and only

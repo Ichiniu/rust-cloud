@@ -64,7 +64,7 @@ const { wopi } = vi.hoisted(() => ({
 }));
 vi.mock('$lib/api/endpoints/wopi', () => ({
 	advertisedExtensions: async () => wopi.advertised,
-	canEditWithWopi: () => false,
+	canEditWithWopi: async () => false,
 	getEditorUrlWithFallback: vi.fn()
 }));
 vi.mock('$lib/api/endpoints/music', () => ({
@@ -79,6 +79,8 @@ vi.mock('$lib/api/endpoints/files', () => ({
 	thumbSizeForView: () => 'preview' as const,
 	moveFile: vi.fn(),
 	renameFile: vi.fn(),
+	startZipExtraction: vi.fn(),
+	waitForExtraction: vi.fn(),
 	uploadFile: vi.fn(),
 	uploadFileWithProgress: vi.fn()
 }));
@@ -103,7 +105,12 @@ vi.mock('$lib/api/endpoints/folders', () => ({
 }));
 
 import { fetchFolderPage, createFolder, deleteFolder } from '$lib/api/endpoints/folders';
-import { deleteFile, uploadFileWithProgress } from '$lib/api/endpoints/files';
+import {
+	deleteFile,
+	startZipExtraction,
+	waitForExtraction,
+	uploadFileWithProgress
+} from '$lib/api/endpoints/files';
 import { resolveOwnedHashes, tryDeltaUpload } from '$lib/api/endpoints/deltaUpload';
 import { apiFetch } from '$lib/api/client';
 import { files as filesStore } from '$lib/stores/files.svelte';
@@ -274,6 +281,36 @@ it('redirects external users away from the home folder', async () => {
 	render(FilesPage);
 	await waitFor(() => expect(goto).toHaveBeenCalledWith('/shared-with-me', { replaceState: true }));
 	session.isExternalUser = false;
+});
+
+// ZIP extraction must target a new sibling folder without replaying an upload.
+it('offers extraction for ZIP files and refreshes the folder after the server finishes', async () => {
+	const file = fileItem('archive', 'photos.backup.ZIP');
+	m(fetchFolderPage).mockResolvedValue({ items: [file], files: [file], folders: [] });
+	promptDialog.mockImplementationOnce(async (opts) => {
+		await opts.action('My photos');
+		return 'My photos';
+	});
+	m(startZipExtraction).mockResolvedValueOnce('job');
+	m(waitForExtraction).mockResolvedValueOnce('result-folder');
+	render(FilesPage);
+	await fireEvent.contextMenu(await screen.findByText(file.name));
+	await fireEvent.click(await screen.findByTestId('files-ctx-extract-zip-item'));
+	await waitFor(() => expect(waitForExtraction).toHaveBeenCalledWith('job'));
+	expect(promptDialog).toHaveBeenCalledWith(
+		expect.objectContaining({ defaultValue: 'photos.backup' })
+	);
+	expect(startZipExtraction).toHaveBeenCalledWith('archive', 'My photos');
+	expect(uploadFileWithProgress).not.toHaveBeenCalled();
+	await waitFor(() => expect(fetchFolderPage).toHaveBeenCalledTimes(2));
+});
+
+it('does not offer extraction for a normal document', async () => {
+	withListing();
+	render(FilesPage);
+	await fireEvent.contextMenu(await screen.findByText('hello.txt'));
+	expect(await screen.findByTestId('files-ctx-file-open-item')).toBeTruthy();
+	expect(screen.queryByTestId('files-ctx-extract-zip-item')).toBeNull();
 });
 
 it('creates a new folder in the current directory', async () => {

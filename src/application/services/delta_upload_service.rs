@@ -185,7 +185,7 @@ pub enum DeltaCommitJobOutcome {
 
 #[derive(Clone)]
 enum CommitJobTerminal {
-    Done { file: FileDto, created: bool },
+    Done { file: Box<FileDto>, created: bool },
     StillMissing(Vec<String>),
     Failed { kind: ErrorKind, message: String },
 }
@@ -404,15 +404,19 @@ impl DeltaUploadService {
                 let svc = Arc::clone(self);
                 tokio::spawn(async move {
                     let terminal = match svc.pin_chunks_for_commit(caller_id, validated).await {
-                        Ok(PreparedCommit::Done { file, created }) => {
-                            CommitJobTerminal::Done { file, created }
-                        }
+                        Ok(PreparedCommit::Done { file, created }) => CommitJobTerminal::Done {
+                            file: Box::new(file),
+                            created,
+                        },
                         Ok(PreparedCommit::StillMissing(missing)) => {
                             CommitJobTerminal::StillMissing(missing)
                         }
                         Ok(PreparedCommit::Pinned(pinned)) => {
                             match svc.finalize_commit(caller_id, pinned).await {
-                                Ok((file, created)) => CommitJobTerminal::Done { file, created },
+                                Ok((file, created)) => CommitJobTerminal::Done {
+                                    file: Box::new(file),
+                                    created,
+                                },
                                 Err(err) => CommitJobTerminal::Failed {
                                     kind: err.kind,
                                     message: err.message,
@@ -1018,7 +1022,7 @@ async fn poll_commit_job(
     match guard.as_ref() {
         None => Ok(DeltaCommitJobOutcome::Pending),
         Some(CommitJobTerminal::Done { file, created }) => Ok(DeltaCommitJobOutcome::Done {
-            file: file.clone(),
+            file: file.as_ref().clone(),
             created: *created,
         }),
         Some(CommitJobTerminal::StillMissing(missing)) => {
@@ -1081,5 +1085,29 @@ mod tests {
         let err = poll_commit_job(&jobs, owner, job_id).await.err().unwrap();
         assert_eq!(err.kind, ErrorKind::InvalidInput);
         assert!(err.message.contains("hash mismatch"));
+
+        // A lost response after the last chunk must leave the completed
+        // file available on every retry, including sizes larger than u32.
+        let file = FileDto {
+            id: Uuid::new_v4().to_string(),
+            size: 80_u64 << 30,
+            ..FileDto::default()
+        };
+        *job.result.write().await = Some(CommitJobTerminal::Done {
+            file: Box::new(file.clone()),
+            created: true,
+        });
+        for _ in 0..2 {
+            let DeltaCommitJobOutcome::Done {
+                file: result,
+                created,
+            } = poll_commit_job(&jobs, owner, job_id).await.unwrap()
+            else {
+                panic!("expected completed file");
+            };
+            assert!(created);
+            assert_eq!(result.id, file.id);
+            assert_eq!(result.size, file.size);
+        }
     }
 }

@@ -33,24 +33,41 @@ const ACTIVE_USER_KEY = 'oxi-active-user-id';
 /** Every persistent client pref key must start with this. */
 const OXI_PREFIX = 'oxi-';
 
+// A privacy policy can throw SecurityError on the property getter itself,
+// even during a typeof check. Preferences must never prevent app startup.
+export function readPreference(key: string): string | null {
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+export function writePreference(key: string, value: string | null): void {
+	try {
+		if (value === null) localStorage.removeItem(key);
+		else localStorage.setItem(key, value);
+	} catch {
+		// Use the in-memory preference for this visit.
+	}
+}
+
 /**
  * Remove every `oxi-*` key from localStorage EXCEPT the active-user marker.
  * Idempotent; no-op when localStorage is unavailable (SSR, private mode).
  */
 export function wipeAppKeys(): void {
-	if (typeof localStorage === 'undefined') return;
 	// Materialise the key list first — mutating localStorage while iterating
 	// its live view skips half the entries.
-	const keys = Object.keys(localStorage);
+	let keys: string[];
+	try {
+		keys = Object.keys(localStorage);
+	} catch {
+		return;
+	}
 	for (const key of keys) {
 		if (key === ACTIVE_USER_KEY) continue;
-		if (key.startsWith(OXI_PREFIX)) {
-			try {
-				localStorage.removeItem(key);
-			} catch {
-				/* private mode / quota — best-effort cleanup */
-			}
-		}
+		if (key.startsWith(OXI_PREFIX)) writePreference(key, null);
 	}
 }
 
@@ -64,18 +81,7 @@ export function wipeAppKeys(): void {
  * user. Cheap when no work is needed (single `getItem`).
  */
 export function ensureActiveUser(userId: string): void {
-	if (typeof localStorage === 'undefined') return;
-	let stored: string | null = null;
-	try {
-		stored = localStorage.getItem(ACTIVE_USER_KEY);
-	} catch {
-		/* private mode — treat as "no marker" so we do the cleanup pass */
-	}
-	if (stored === userId) return;
+	if (readPreference(ACTIVE_USER_KEY) === userId) return;
 	wipeAppKeys();
-	try {
-		localStorage.setItem(ACTIVE_USER_KEY, userId);
-	} catch {
-		/* private mode — cleanup still ran, marker will re-attempt next login */
-	}
+	writePreference(ACTIVE_USER_KEY, userId);
 }

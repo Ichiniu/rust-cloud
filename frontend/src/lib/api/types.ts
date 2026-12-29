@@ -47,6 +47,8 @@ export interface LightItem {
 import type { FolderDto as FolderItem } from './generated/openapi/types.gen';
 export type { FolderItem };
 
+export type { ExtractionStatus } from './generated/openapi/types.gen';
+
 export interface FileItem {
 	category: ResourceCategory;
 	/** RFC 3339 UTC timestamp (wire form after the DTO ISO-8601 pivot). */

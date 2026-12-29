@@ -38,6 +38,7 @@ pub mod trash_handler;
 pub mod users_handler;
 pub mod webdav_handler;
 pub mod wopi_handler;
+pub mod zip_extraction_handler;
 
 /// Tipo de resultado para controladores de API
 pub type ApiResult<T> = Result<T, (axum::http::StatusCode, String)>;

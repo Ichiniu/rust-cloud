@@ -2,7 +2,7 @@ import { uploadTransport } from '../upload-transport';
 /** File endpoints — ported from fileOperations.js. */
 import { ApiError, apiErrorFromResponse, apiFetch, withBase } from '$lib/api/client';
 import { getCsrfHeaders } from '$lib/api/csrf';
-import type { FileItem } from '$lib/api/types';
+import type { ExtractionStatus, FileItem } from '$lib/api/types';
 
 /**
  * Thin upload-specific wrapper around `apiErrorFromResponse` — the shared
@@ -156,6 +156,44 @@ export async function uploadFileWithProgress(
 	});
 	if (!response.ok) {
 		throw await uploadErrorFromResponse(response, '/api/files/upload');
+	}
+}
+
+export async function startZipExtraction(fileId: string, folderName: string): Promise<string> {
+	const res = await apiFetch(`/api/files/${encodeURIComponent(fileId)}/extract`, {
+		method: 'POST',
+		headers: { ...JSON_HEADERS, ...getCsrfHeaders() },
+		body: JSON.stringify({ folder_name: folderName })
+	});
+	if (!res.ok) throw await apiErrorFromResponse(res);
+	const result: ExtractionStatus = await res.json();
+	if (res.status !== 202 || !result.job_id) throw new Error('Invalid ZIP job response');
+	return result.job_id;
+}
+
+/** A poll may be retried safely. Never replay the POST after a lost response. */
+export async function waitForExtraction(jobId: string): Promise<string> {
+	let failures = 0;
+	for (;;) {
+		await new Promise((resolve) => setTimeout(resolve, 2000));
+		let res: Response;
+		try {
+			res = await apiFetch(`/api/files/extractions/${encodeURIComponent(jobId)}`, {
+				cache: 'no-store'
+			});
+		} catch (error) {
+			if (++failures <= 3) continue;
+			throw error;
+		}
+		if ([502, 503, 504, 524].includes(res.status) && ++failures <= 3) continue;
+		if (!res.ok) throw await apiErrorFromResponse(res);
+		failures = 0;
+		const result: ExtractionStatus = await res.json();
+		if (result.job_id === jobId) {
+			if (res.status === 202 && result.folder_id === null) continue;
+			if (res.status === 200 && result.folder_id) return result.folder_id;
+		}
+		throw new Error('Invalid ZIP extraction status');
 	}
 }
 

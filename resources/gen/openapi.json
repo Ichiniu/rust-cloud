@@ -9632,6 +9632,93 @@
         ]
       }
     },
+    "/api/files/extractions/{job_id}": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "extraction_status",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Extraction job ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Extraction finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractionStatus"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Extraction running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractionStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unsupported archive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Job unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Destination already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "Storage quota exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/files/recent-changes": {
       "get": {
         "tags": [
@@ -9933,6 +10020,83 @@
           },
           "404": {
             "description": "File not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/files/{id}/extract": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "extract_zip",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ZIP file ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractZipRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Extraction started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractionStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ZIP or folder name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "File or destination unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Extraction workers busy",
             "content": {
               "application/json": {
                 "schema": {
@@ -18838,6 +19002,35 @@
           },
           "type": {
             "type": "string"
+          }
+        }
+      },
+      "ExtractZipRequest": {
+        "type": "object",
+        "required": [
+          "folder_name"
+        ],
+        "properties": {
+          "folder_name": {
+            "type": "string"
+          }
+        }
+      },
+      "ExtractionStatus": {
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "properties": {
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

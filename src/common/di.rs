@@ -937,6 +937,17 @@ impl AppServiceFactory {
         tracing::info!("Application services initialized");
 
         ApplicationServices {
+            zip_extraction_service: Arc::new(
+                crate::application::services::zip_extraction_service::ZipExtractionService::new(
+                    core.blob_handler.clone(),
+                    repos.file_read_repository.clone(),
+                    folder_service.clone(),
+                    file_upload_service.clone(),
+                    storage_usage.clone(),
+                    authz.clone(),
+                    self.config.storage.max_upload_size as u64,
+                ),
+            ),
             // Concrete types for handlers that need them
             folder_service_concrete: folder_service.clone(),
             // Traits for abstraction
@@ -4118,6 +4129,8 @@ pub struct RepositoryServices {
 /// Container for application services
 #[derive(Clone)]
 pub struct ApplicationServices {
+    pub zip_extraction_service:
+        Arc<crate::application::services::zip_extraction_service::ZipExtractionService>,
     // Concrete types for compatibility with existing handlers
     pub folder_service_concrete: Arc<FolderService>,
     // Traits for abstraction
