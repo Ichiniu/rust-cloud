@@ -181,6 +181,18 @@ it('opens the user menu, exposing profile and admin links', async () => {
 	expect(profile.getAttribute('href')).toBe('/profile');
 	// Admin link only shows for admin users (session.user.role === 'admin').
 	expect(screen.getByTestId('appshell-user-menu-admin-item')).toBeTruthy();
+	// The three color-mode buttons cannot switch from Basalt to the global green theme.
+	expect(screen.getByRole('link', { name: 'Global theme' }).getAttribute('href')).toBe(
+		'/admin/appearance'
+	);
+});
+
+it('keeps global appearance out of the personal menu for non-admins', async () => {
+	session.me!.full.user.role = 'user';
+	render(AppShell, { props: { children } });
+	await fireEvent.click(screen.getByTestId('appshell-user-menu-btn'));
+	expect(await screen.findByTestId('appshell-theme-toggle')).toBeTruthy();
+	expect(screen.queryByRole('link', { name: 'Global theme' })).toBeNull();
 });
 
 it('labels the language toggle with the flag and native name, not the bare code', async () => {

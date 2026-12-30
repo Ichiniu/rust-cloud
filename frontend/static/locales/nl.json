@@ -1623,15 +1623,16 @@
     "backend_referenced_hint": "Som van blob-referenties (grootte × ref_count). Kan het schijftotaal overschrijden omdat miniaturen, afgeleide assets en nog-op-GC-wachtende blobs nog referenties houden.",
     "appearance": {
       "title": "Vormgeving",
-      "description": "Kies de vormgeving voor iedereen op deze instantie. De lichte, donkere en systeemmodus blijven individuele voorkeuren.",
+      "description": "Kies default voor het groene glasthema. Kies de vormgeving voor iedereen op deze instantie. De lichte, donkere en systeemmodus blijven individuele voorkeuren.",
       "active": "Actief thema: {{theme}}",
       "unavailable": "Het opgeslagen thema ‘{{theme}}’ is niet beschikbaar. Het ingebouwde standaardthema wordt gebruikt.",
       "theme": "Globaal thema",
-      "saved": "Opgeslagen. Het thema wordt toegepast wanneer de pagina opnieuw volledig wordt geladen.",
+      "saved": "Thema opgeslagen en toegepast.",
       "invalid": "Sommige geïnstalleerde thema’s zijn uitgesloten. Raadpleeg de serverlogboeken voor meer informatie.",
       "refresh": "Vernieuwen",
-      "refreshed": "Themabestanden opnieuw geladen. Herlaad de pagina om de CSS-wijzigingen toe te passen.",
-      "recovery": "De beheerder heeft het ingebouwde thema afgedwongen voor herstel. De opgeslagen selectie blijft behouden."
+      "refreshed": "Themabestanden opnieuw geladen.",
+      "recovery": "De beheerder heeft het ingebouwde thema afgedwongen voor herstel. De opgeslagen selectie blijft behouden.",
+      "load_failed": "De server heeft het thema bijgewerkt, maar dit tabblad kon het niet laden. Probeer te vernieuwen."
     }
   },
   "profile": {

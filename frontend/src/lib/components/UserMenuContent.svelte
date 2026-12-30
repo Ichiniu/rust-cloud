@@ -111,6 +111,14 @@
 	</a>
 	<a
 		class="user-menu-item"
+		href={resolve('/admin/appearance')}
+		data-testid="appshell-user-menu-global-theme-item"
+		onclick={onNavigate}
+	>
+		<Icon name="palette" /> <span>{t('admin.appearance.theme', 'Global theme')}</span>
+	</a>
+	<a
+		class="user-menu-item"
 		href={resolve('/groups')}
 		data-testid="appshell-user-menu-groups-item"
 		onclick={onNavigate}

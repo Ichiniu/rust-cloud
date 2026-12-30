@@ -14,7 +14,9 @@ HTTP 200
 initial_etag: header "ETag"
 [Asserts]
 header "Content-Type" == "text/css; charset=utf-8"
-header "Cache-Control" == "no-cache"
+# A CDN assigned four hours of freshness to the old theme after a switch.
+header "Cache-Control" == "private, no-cache"
+header "CDN-Cache-Control" == "no-store"
 header "Vary" contains "Accept-Encoding"
 header "X-Content-Type-Options" == "nosniff"
 header "X-Robots-Tag" == "noindex, nofollow"
@@ -37,6 +39,8 @@ Accept-Encoding: gzip
 HTTP 304
 [Asserts]
 header "ETag" == "{{initial_etag}}"
+header "Cache-Control" == "private, no-cache"
+header "CDN-Cache-Control" == "no-store"
 header "Content-Length" not exists
 header "Content-Encoding" not exists
 body == ""

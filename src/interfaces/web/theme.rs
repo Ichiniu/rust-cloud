@@ -60,7 +60,10 @@ fn response(theme: &PreparedTheme, headers: &HeaderMap, method: &Method) -> Resp
             StatusCode::OK
         })
         .header(header::CONTENT_TYPE, "text/css; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-cache")
+        // This URL changes when an admin switches themes. Some CDNs give
+        // .css files hours of browser freshness even with bare no-cache.
+        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header("cdn-cache-control", "no-store")
         .header(header::ETAG, &theme.etag)
         .header(header::VARY, "Accept-Encoding")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
@@ -152,7 +155,8 @@ mod tests {
                         res.headers()[header::CONTENT_TYPE],
                         "text/css; charset=utf-8"
                     );
-                    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+                    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache");
+                    assert_eq!(res.headers()["cdn-cache-control"], "no-store");
                     assert_eq!(res.headers()[header::VARY], "Accept-Encoding");
                     assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
                     let coding = res.headers().get(header::CONTENT_ENCODING).cloned();

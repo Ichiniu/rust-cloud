@@ -8,6 +8,7 @@
  * inline script in app.html applies the stored value before first paint;
  * this store owns runtime changes from the UI.
  */
+import { SvelteURL } from 'svelte/reactivity';
 import { readPreference, writePreference } from '$lib/utils/localStoragePrefs';
 
 export type Theme = 'light' | 'dark' | 'auto';
@@ -43,6 +44,38 @@ function applyChrome(): void {
 	const color = getComputedStyle(probe).color;
 	probe.remove();
 	if (color) meta.content = color;
+}
+
+/** Replace the global stylesheet in place without interrupting an upload.
+ * Keep the old sheet applied until the new one loads at the same cascade position. */
+export function reloadActiveTheme(): Promise<boolean> {
+	const current = document.querySelector<HTMLLinkElement>('link#active-theme');
+	if (!current) return Promise.resolve(false);
+	const url = new SvelteURL(current.href);
+	url.searchParams.set('v', String(Date.now()));
+	const next = document.createElement('link');
+	next.rel = 'stylesheet';
+	next.href = url.href;
+	return new Promise((resolve) => {
+		const timeout = window.setTimeout(failed, 15000);
+		function failed() {
+			window.clearTimeout(timeout);
+			next.onload = next.onerror = null;
+			next.remove();
+			resolve(false);
+		}
+		next.onload = () => {
+			if (!current.isConnected) return failed();
+			window.clearTimeout(timeout);
+			next.onload = next.onerror = null;
+			next.id = current.id;
+			current.remove();
+			applyChrome();
+			resolve(true);
+		};
+		next.onerror = failed;
+		current.after(next);
+	});
 }
 
 function apply(theme: Theme): void {

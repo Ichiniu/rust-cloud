@@ -1623,15 +1623,16 @@
     "backend_referenced_hint": "Somma dei riferimenti ai blob (dimensione × ref_count). Può superare il totale del disco perché miniature, asset derivati e blob in attesa di garbage collection mantengono ancora riferimenti.",
     "appearance": {
       "title": "Aspetto",
-      "description": "Scegli l’aspetto per tutti gli utenti di questa istanza. Le modalità chiara, scura e di sistema rimangono preferenze individuali.",
+      "description": "Scegli default per il tema in vetro verde. Scegli l’aspetto per tutti gli utenti di questa istanza. Le modalità chiara, scura e di sistema rimangono preferenze individuali.",
       "active": "Tema attivo: {{theme}}",
       "unavailable": "Il tema salvato «{{theme}}» non è disponibile. Viene utilizzato il tema predefinito integrato.",
       "theme": "Tema globale",
-      "saved": "Salvato. Il tema verrà applicato al prossimo caricamento completo della pagina.",
+      "saved": "Tema salvato e applicato.",
       "invalid": "Alcuni temi installati sono stati esclusi. Consulta i log del server per i dettagli.",
       "refresh": "Aggiorna",
-      "refreshed": "File dei temi ricaricati. Ricarica la pagina per applicare le modifiche CSS.",
-      "recovery": "L’operatore ha imposto il tema integrato per il ripristino. La selezione salvata viene conservata."
+      "refreshed": "File dei temi ricaricati.",
+      "recovery": "L’operatore ha imposto il tema integrato per il ripristino. La selezione salvata viene conservata.",
+      "load_failed": "Il server ha aggiornato il tema, ma questa scheda non è riuscita a caricarlo. Premi Aggiorna."
     }
   },
   "profile": {

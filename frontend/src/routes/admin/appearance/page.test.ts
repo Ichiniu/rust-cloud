@@ -27,7 +27,27 @@ const appearance = {
 };
 beforeEach(() => {
 	vi.mocked(getAppearance).mockResolvedValue(appearance);
+	const link = document.createElement('link');
+	link.id = 'active-theme';
+	link.rel = 'stylesheet';
+	link.href = '/cloud/themes/active.css?v=2';
+	document.head.append(link);
+	return () => document.getElementById('active-theme')?.remove();
 });
+
+// jsdom does not load external stylesheets. Signal the same event as the browser.
+async function finishThemeLoad(event: 'load' | 'error') {
+	const next = await waitFor(() => {
+		const link = document.querySelector<HTMLLinkElement>('#active-theme + link[rel="stylesheet"]');
+		if (!link) throw new Error('The browser did not request a fresh theme');
+		return link;
+	});
+	expect(new URL(next.href).pathname).toBe('/cloud/themes/active.css');
+	expect(next.href).not.toBe(document.querySelector<HTMLLinkElement>('#active-theme')?.href);
+	next.dispatchEvent(new Event(event));
+	return next;
+}
+
 describe('global appearance', () => {
 	it('keeps the selection and inline error when persistence fails', async () => {
 		// Regression pin: a rejected save must retain the selection and show
@@ -41,16 +61,30 @@ describe('global appearance', () => {
 		expect(input.value).toBe('sober');
 		expect(input.getAttribute('aria-invalid')).toBe('true');
 		expect(selectTheme).toHaveBeenCalledWith('sober');
+		expect(document.querySelector('#active-theme + link')).toBeNull();
 		vi.mocked(selectTheme).mockResolvedValueOnce({
 			...appearance,
 			selected_theme_id: 'sober',
 			active_theme_id: 'sober'
 		});
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await waitFor(() =>
-			expect(screen.getByRole('status').textContent).toContain('next full page load')
-		);
+		// Saving default used to leave Basalt applied until a full page reload.
+		const sheet = await finishThemeLoad('load');
+		expect(document.getElementById('active-theme')).toBe(sheet);
+		expect((await screen.findByRole('status')).textContent).toBe('Theme saved and applied.');
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('retains the previous stylesheet if the server saves but CSS fails to load', async () => {
+		vi.mocked(selectTheme).mockResolvedValueOnce(appearance);
+		render(Page);
+		const previous = document.getElementById('active-theme');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+		const failed = await finishThemeLoad('error');
+		expect(failed.isConnected).toBe(false);
+		expect(document.getElementById('active-theme')).toBe(previous);
+		expect((await screen.findByRole('alert')).textContent).toContain('could not load');
+		expect(screen.queryByRole('status')).toBeNull();
 	});
 });
 
@@ -63,6 +97,8 @@ it('refreshes the catalogue and retains unsaved selection on failure', async () 
 		available_themes: ['default', 'sober', 'slate']
 	});
 	await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+	await finishThemeLoad('load');
+	await screen.findByText('Theme files reloaded.');
 	await screen.findByRole('option', { name: 'slate' });
 	expect(input.value).toBe('sober');
 	vi.mocked(reloadThemes).mockRejectedValueOnce(new Error('Unreadable directory'));

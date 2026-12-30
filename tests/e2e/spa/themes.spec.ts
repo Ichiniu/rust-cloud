@@ -1,6 +1,6 @@
 import { test, expect } from './coverage-helpers';
 import type { Page } from '@playwright/test';
-import { themes, colorModes, applyTheme, expectThemeLoaded, expectReadable } from './theme-helpers';
+import { activeThemeUrl, themes, colorModes, applyTheme, expectThemeLoaded, expectReadable } from './theme-helpers';
 import { apiLogin } from './helpers';
 
 const rootId = '00000000-0000-4000-8000-000000000002';
@@ -299,7 +299,7 @@ for (const theme of themes) {
 for (const mode of ['light', 'dark'] as const) {
   test(`global theme follows ${mode} mode and keeps contrast overrides`, async ({ page }) => {
     await page.addInitScript((scheme) => localStorage.setItem('oxi-theme', scheme), mode);
-    await page.route('**/themes/active.css', route => route.fulfill({
+    await page.route(activeThemeUrl, route => route.fulfill({
       contentType: 'text/css',
       body: ':root { --color-bg-page: light-dark(#123456, #abcdef); --color-border: #010101; }'
     }));
@@ -332,7 +332,7 @@ for (const mode of ['light', 'dark'] as const) {
 }
 
 test('default colors remain usable when the theme request fails', async ({ page }) => {
-  await page.route('**/themes/active.css', route => route.abort());
+  await page.route(activeThemeUrl, route => route.abort());
   await page.goto('/login');
   await expect(page.locator('body')).toBeVisible();
   // The bundled green accent must resolve even without the operator CSS.
@@ -374,7 +374,7 @@ test('menu gradient is a usable background in both color schemes', async ({ page
 
 test('system preference and Askama pages consume the same active CSS', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.route('**/themes/active.css', route => route.fulfill({
+  await page.route(activeThemeUrl, route => route.fulfill({
     contentType: 'text/css', body: ':root { --color-bg-page: light-dark(#123456, #abcdef); }'
   }));
   await page.goto('/magic/v1/theme-test-invalid-token');
@@ -386,7 +386,7 @@ test('initial splash uses the active background before the application mounts', 
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.addInitScript(() => localStorage.setItem('oxi-theme', 'light'));
-  await page.route('**/themes/active.css', route => route.fulfill({
+  await page.route(activeThemeUrl, route => route.fulfill({
     contentType: 'text/css', body: ':root { --color-bg-page: #123456; }'
   }));
   await page.route('**/_app/immutable/**/*.js', async route => { await gate; await route.continue(); });
@@ -402,7 +402,7 @@ test('initial splash uses the active background before the application mounts', 
 // Regression pin: loading operator CSS before bundle styles let the global
 // body reset overwrite component rules despite a successful theme selection.
 test('operator component rules remain applied after the bundle loads', async ({ page }) => {
-  await page.route('**/themes/active.css', route => route.fulfill({
+  await page.route(activeThemeUrl, route => route.fulfill({
     contentType: 'text/css', body: 'body { background-color: #123456; }'
   }));
   await page.goto('/login');
@@ -423,12 +423,17 @@ test('saved appearance reaches an anonymous browser without changing its color m
   const installed = themes.find((theme) => theme.name === 'slate')!;
   const anonymous = await browser.newContext({ baseURL: new URL(page.url()).origin });
   const saveTheme = async (id: string) => {
+    const link = page.locator('#active-theme');
+    const before = await link.getAttribute('href');
     await picker.selectOption(id);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.getByRole('status')).toContainText('next full page load');
+    await expect(page.getByRole('status')).toContainText('Theme saved and applied.');
+    // Basalt used to stay active in this tab even after the server accepted a different theme.
+    await expect(link).not.toHaveAttribute('href', before!);
   };
   try {
     await saveTheme(installed.name);
+    await expectThemeLoaded(page, installed);
     await page.reload();
     await expect(page.getByText(`Active theme: ${installed.name}`, { exact: true })).toBeVisible();
 

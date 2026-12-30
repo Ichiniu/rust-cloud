@@ -7,13 +7,13 @@
 	import Button from '$lib/components/Button.svelte';
 	import { useAsyncAction } from '$lib/composables/useAsyncAction.svelte';
 	import { t } from '$lib/i18n/index.svelte';
+	import { reloadActiveTheme } from '$lib/stores/theme.svelte';
 	import { errorMessage } from '$lib/utils/errors';
 
 	let appearance = $state<AppearanceDto | null>(null);
 	let selected = $state('');
 	let loadError = $state<string | null>(null);
-	let saved = $state(false);
-	let refreshed = $state(false);
+	let notice = $state<'saved' | 'refreshed' | 'load_failed' | null>(null);
 	const action = useAsyncAction();
 	const forcedDefault = $derived(appearance?.warning === 'forced_default');
 	async function load() {
@@ -25,27 +25,28 @@
 			loadError = errorMessage(error);
 		}
 	}
-	async function refresh() {
-		saved = false;
-		refreshed = false;
+	async function update(operation: 'save' | 'refresh') {
+		notice = null;
 		await action.run(async () => {
-			const next = await reloadThemes();
+			const next = operation === 'save' ? await selectTheme(selected) : await reloadThemes();
 			appearance = next;
-			if (!next.available_themes.includes(selected)) selected = next.active_theme_id;
-			refreshed = true;
+			if (operation === 'save' || !next.available_themes.includes(selected)) {
+				selected = next.active_theme_id;
+			}
+			if (!(await reloadActiveTheme())) {
+				notice = 'load_failed';
+				return;
+			}
+			notice = operation === 'save' ? 'saved' : 'refreshed';
 		});
 	}
 
 	onMount(() => {
 		void load();
 	});
-	async function save(event: SubmitEvent) {
+	function save(event: SubmitEvent) {
 		event.preventDefault();
-		saved = false;
-		await action.run(async () => {
-			appearance = await selectTheme(selected);
-			saved = true;
-		});
+		void update('save');
 	}
 </script>
 
@@ -66,7 +67,7 @@
 			<p>
 				{t(
 					'admin.appearance.description',
-					'Choose the appearance for everyone on this instance. Light, dark and system mode remain individual preferences.'
+					'Choose default for the green glass theme. This applies to everyone. Light, dark and system modes are personal preferences.'
 				)}
 			</p>
 			<p>
@@ -102,7 +103,7 @@
 						disabled={action.busy || forcedDefault}
 						onchange={() => {
 							action.clearError();
-							saved = false;
+							notice = null;
 						}}
 						aria-invalid={action.error ? 'true' : undefined}
 						aria-describedby={action.error ? 'appearance-error' : undefined}
@@ -111,25 +112,28 @@
 					</select>
 					<span class="appearance__chevron" aria-hidden="true"><Icon name="chevron-down" /></span>
 				</div>
-				<Button onclick={() => void refresh()} disabled={action.busy}
+				<Button onclick={() => void update('refresh')} disabled={action.busy}
 					>{t('admin.appearance.refresh', 'Refresh')}</Button
 				>
 			</div>
-			{#if refreshed}<p role="status">
-					{t(
-						'admin.appearance.refreshed',
-						'Theme files reloaded. Reload the page to apply CSS changes.'
-					)}
-				</p>{/if}
 			{#if action.error}<p id="appearance-error" role="alert" class="form-error">
 					{action.error}
 				</p>{/if}
 			<Button type="submit" variant="primary" disabled={action.busy || forcedDefault}
 				>{t('common.save', 'Save')}</Button
 			>
-			{#if saved}<p role="status">
-					{t('admin.appearance.saved', 'Saved. The theme will apply on the next full page load.')}
-				</p>{/if}
+			{#if notice === 'load_failed'}
+				<p role="alert" class="form-error">
+					{t(
+						'admin.appearance.load_failed',
+						'The server updated the theme, but this tab could not load it. Try Refresh.'
+					)}
+				</p>
+			{:else if notice === 'saved'}
+				<p role="status">{t('admin.appearance.saved', 'Theme saved and applied.')}</p>
+			{:else if notice === 'refreshed'}
+				<p role="status">{t('admin.appearance.refreshed', 'Theme files reloaded.')}</p>
+			{/if}
 			{#if appearance.theme_diagnostics.length}
 				<p>
 					{t(

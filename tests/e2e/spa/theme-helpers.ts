@@ -4,6 +4,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expect } from './coverage-helpers';
 
 const themeDir = join(__dirname, '../../../resources/themes');
+export const activeThemeUrl = (url: URL) => url.pathname.endsWith('/themes/active.css');
 export const colorModes = ['light', 'dark'] as const;
 type ColorMode = (typeof colorModes)[number];
 
@@ -30,7 +31,7 @@ export async function applyTheme(
     localStorage.setItem('oxi-view-mode', 'grid');
   }, mode);
   // Intercept only this browser's stylesheet: never change instance appearance.
-  await page.route('**/themes/active.css', (route) =>
+  await page.route(activeThemeUrl, (route) =>
     route.fulfill({
       contentType: 'text/css',
       body: theme.css,

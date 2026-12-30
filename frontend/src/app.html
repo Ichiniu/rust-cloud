@@ -22,7 +22,8 @@
 		<meta name="theme-color" content="#f2f6f5" />
 		%sveltekit.head%
 		<!-- Operator CSS follows bundle styles so equal-specificity rules can override them. -->
-		<link id="active-theme" rel="stylesheet" href="themes/active.css" />
+		<!-- Skip copies cached before the active theme had a private cache policy. -->
+		<link id="active-theme" rel="stylesheet" href="themes/active.css?v=2" />
 		<!--
 			Anti-FOUC theme init — runs synchronously before first paint.
 			Reads the `oxi-theme` localStorage key (part of the normalised

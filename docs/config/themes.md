@@ -53,10 +53,10 @@ fallback.
 
 1. Copy your theme folder to the catalogue using SSH, SCP or SFTP.
 2. Click **Admin → Appearance → Refresh**, select the theme and save.
-3. Reload the page to apply it.
+3. Check the new theme in the current tab. Other tabs pick it up on their next page load.
 
 To modify a theme, edit its `index.css`, finish saving, then refresh the catalogue
-and reload the page. To remove it, select `default`, move the folder outside the
+to apply it. To remove it, select `default`, move the folder outside the
 catalogue, then refresh. Keep backups outside the catalogue.
 
 CSS changes need no server restart. If the active file cannot be loaded during
@@ -110,7 +110,9 @@ Selection is local to each server process after publication: deployments with
 multiple processes must refresh each process to observe a changed saved choice.
 
 The public `GET`/`HEAD /themes/active.css` route uses a content-derived weak ETag
-and `Cache-Control: no-cache`. The administrative API is
+and `Cache-Control: private, no-cache` so browsers revalidate the selection.
+`CDN-Cache-Control: no-store` prevents a CDN from assigning a static asset lifetime
+to the active stylesheet. The administrative API is
 `GET`/`PUT /api/admin/settings/appearance` (PUT body: `{ "theme_id": "slate" }`)
 and `POST /api/admin/settings/appearance/reload`. Responses report the available,
 configured, saved and active IDs separately, plus recovery/fallback warnings and
