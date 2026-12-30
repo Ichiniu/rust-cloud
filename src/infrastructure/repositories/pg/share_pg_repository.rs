@@ -39,6 +39,30 @@ impl SharePgRepository {
     /// Maps a [`sqlx::postgres::PgRow`] to the domain [`Share`] entity.
     /// Expects columns: id, item_id, item_name, item_type, token, password_hash,
     /// expires_at (derived from role_grants subquery), created_at, created_by, access_count.
+    /// Read the current access level only when the target still lies inside
+    /// this exact grant. A move or a downgrade invalidates stale ring access.
+    pub(crate) async fn live_link_access(
+        &self,
+        share: Uuid,
+        target: Uuid,
+        file: bool,
+    ) -> Result<Option<bool>, DomainError> {
+        sqlx::query_scalar(
+            "SELECT s.can_edit FROM storage.shares s
+             JOIN storage.role_grants g ON g.subject_type='token' AND g.subject_id=s.id
+               AND (g.expires_at IS NULL OR g.expires_at>now())
+             LEFT JOIN storage.files f ON $3 AND f.id=$2 AND NOT f.is_trashed
+             JOIN storage.folders p ON p.id=CASE WHEN $3 THEN f.folder_id ELSE $2 END AND NOT p.is_trashed
+             LEFT JOIN storage.folders root ON root.id=g.resource_id AND NOT root.is_trashed
+             WHERE s.id=$1 AND s.item_id=g.resource_id::text AND s.item_type=g.resource_type
+               AND ((g.resource_type='file' AND f.id=g.resource_id)
+                 OR (g.resource_type='folder' AND p.drive_id=root.drive_id AND p.lpath <@ root.lpath))"
+        )
+        .bind(share).bind(target).bind(file)
+        .fetch_optional(&*self.db_pool).await
+        .map_err(|e|DomainError::internal_error("Share",format!("Failed to verify link scope: {e}")))
+    }
+
     fn row_to_entity(row: &sqlx::postgres::PgRow) -> Result<Share, DomainError> {
         let id: Uuid = row
             .try_get("id")
@@ -82,7 +106,10 @@ impl SharePgRepository {
             access_count as u64,
             max_downloads.map(|v| v as u32),
             download_count as u64,
-        ))
+        )
+        .with_edit_access(row.try_get("can_edit").map_err(|e| {
+            DomainError::internal_error("Share", format!("Failed to read access level: {e}"))
+        })?))
     }
 }
 
@@ -92,9 +119,9 @@ impl ShareStoragePort for SharePgRepository {
             r#"
             INSERT INTO storage.shares
                 (id, item_id, item_name, item_type, token, password_hash,
-                 created_at, created_by, access_count, max_downloads, download_count)
+                 created_at, created_by, access_count, max_downloads, download_count, can_edit)
             VALUES
-                ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             ON CONFLICT (id) DO UPDATE SET
                 item_name     = EXCLUDED.item_name,
                 password_hash = EXCLUDED.password_hash,
@@ -104,8 +131,8 @@ impl ShareStoragePort for SharePgRepository {
                 id, item_id, item_name, item_type, token, password_hash,
                 (SELECT MIN(EXTRACT(EPOCH FROM ag.expires_at)::BIGINT)
                  FROM storage.role_grants ag
-                 WHERE ag.subject_type = 'token' AND ag.subject_id = id) AS expires_at,
-                created_at, created_by, access_count, max_downloads, download_count
+                 WHERE ag.subject_type = 'token' AND ag.subject_id = storage.shares.id) AS expires_at,
+                created_at, created_by, access_count, max_downloads, download_count, can_edit
             "#,
         )
         .bind(share.id())
@@ -119,6 +146,7 @@ impl ShareStoragePort for SharePgRepository {
         .bind(share.access_count() as i64)
         .bind(share.max_downloads().map(i64::from))
         .bind(share.download_count() as i64)
+        .bind(share.can_edit())
         .fetch_one(&*self.db_pool)
         .await
         .map_err(|e| {
@@ -166,7 +194,7 @@ impl ShareStoragePort for SharePgRepository {
             UPDATE storage.shares
                SET download_count = download_count + 1
              WHERE id = $1
-               AND (max_downloads IS NULL OR download_count < max_downloads)
+               AND can_edit AND (max_downloads IS NULL OR download_count < max_downloads)
             "#,
         )
         .bind(share_id)
@@ -186,7 +214,7 @@ impl ShareStoragePort for SharePgRepository {
                 (SELECT MIN(EXTRACT(EPOCH FROM ag.expires_at)::BIGINT)
                  FROM storage.role_grants ag
                  WHERE ag.subject_type = 'token' AND ag.subject_id = s.id) AS expires_at,
-                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count
+                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count, s.can_edit
             FROM storage.shares s
             WHERE s.token = $1
             "#,
@@ -219,7 +247,7 @@ impl ShareStoragePort for SharePgRepository {
                 (SELECT MIN(EXTRACT(EPOCH FROM ag.expires_at)::BIGINT)
                  FROM storage.role_grants ag
                  WHERE ag.subject_type = 'token' AND ag.subject_id = s.id) AS expires_at,
-                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count
+                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count, s.can_edit
             FROM storage.shares s
             WHERE s.id = $1 AND s.created_by = $2
             "#,
@@ -277,7 +305,7 @@ impl ShareStoragePort for SharePgRepository {
                 (SELECT MIN(EXTRACT(EPOCH FROM ag.expires_at)::BIGINT)
                  FROM storage.role_grants ag
                  WHERE ag.subject_type = 'token' AND ag.subject_id = s.id) AS expires_at,
-                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count
+                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count, s.can_edit
             FROM storage.shares s
             WHERE s.item_id = $1 AND s.item_type = $2 AND s.created_by = $3
             ORDER BY s.created_at DESC
@@ -296,21 +324,26 @@ impl ShareStoragePort for SharePgRepository {
         rows.iter().map(Self::row_to_entity).collect()
     }
 
-    async fn update_share(&self, share: &Share) -> Result<Share, DomainError> {
+    async fn update_share(
+        &self,
+        share: &Share,
+        can_edit: Option<bool>,
+    ) -> Result<Share, DomainError> {
         let row = sqlx::query(
             r#"
             UPDATE storage.shares SET
                 item_name     = $2,
                 password_hash = $3,
                 access_count  = $4,
-                max_downloads = $5
+                max_downloads = $5,
+                can_edit = COALESCE($6,can_edit)
             WHERE id = $1
             RETURNING
                 id, item_id, item_name, item_type, token, password_hash,
                 (SELECT MIN(EXTRACT(EPOCH FROM ag.expires_at)::BIGINT)
                  FROM storage.role_grants ag
                  WHERE ag.subject_type = 'token' AND ag.subject_id = storage.shares.id) AS expires_at,
-                created_at, created_by, access_count, max_downloads, download_count
+                created_at, created_by, access_count, max_downloads, download_count, can_edit
             "#,
         )
         .bind(share.id())
@@ -318,6 +351,7 @@ impl ShareStoragePort for SharePgRepository {
         .bind(share.password_hash())
         .bind(share.access_count() as i64)
         .bind(share.max_downloads().map(i64::from))
+        .bind(can_edit)
         .fetch_optional(&*self.db_pool)
         .await
         .map_err(|e| {
@@ -347,7 +381,7 @@ impl ShareStoragePort for SharePgRepository {
                 (SELECT MIN(EXTRACT(EPOCH FROM ag.expires_at)::BIGINT)
                  FROM storage.role_grants ag
                  WHERE ag.subject_type = 'token' AND ag.subject_id = s.id) AS expires_at,
-                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count,
+                s.created_at, s.created_by, s.access_count, s.max_downloads, s.download_count, s.can_edit,
                 COUNT(*) OVER() AS total_count
             FROM storage.shares s
             WHERE s.created_by = $1

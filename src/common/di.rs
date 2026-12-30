@@ -937,6 +937,16 @@ impl AppServiceFactory {
         tracing::info!("Application services initialized");
 
         ApplicationServices {
+            folder_pins: Arc::new(
+                crate::application::services::folder_pin_service::FolderPinService::new(
+                    authz.clone(),
+                    Arc::new(Argon2PasswordHasher::new(
+                        self.config.auth.hash_memory_cost,
+                        self.config.auth.hash_time_cost,
+                        self.config.auth.hash_parallelism,
+                    )),
+                ),
+            ),
             zip_extraction_service: Arc::new(
                 crate::application::services::zip_extraction_service::ZipExtractionService::new(
                     core.blob_handler.clone(),
@@ -4129,6 +4139,7 @@ pub struct RepositoryServices {
 /// Container for application services
 #[derive(Clone)]
 pub struct ApplicationServices {
+    pub folder_pins: Arc<crate::application::services::folder_pin_service::FolderPinService>,
     pub zip_extraction_service:
         Arc<crate::application::services::zip_extraction_service::ZipExtractionService>,
     // Concrete types for compatibility with existing handlers

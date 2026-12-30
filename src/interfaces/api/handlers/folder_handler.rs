@@ -351,7 +351,13 @@ impl FolderHandler {
                 .as_deref()
                 .and_then(|v| uuid::Uuid::parse_str(v).ok());
             if let Err(err) = share_service
-                .register_download(resource, &callers.0, authorized_as, explicit)
+                .register_download(
+                    resource,
+                    &callers.0,
+                    authorized_as,
+                    explicit,
+                    crate::application::services::share_service::DownloadRequest::Attachment,
+                )
                 .await
             {
                 return AppError::from(err).into_response();
@@ -891,6 +897,21 @@ fn mount_entry_to_item(
             resource: ResourceContentDto::File(dto),
         }
     }
+}
+
+pub async fn manage_pin(
+    State(state): State<Arc<GlobalAppState>>,
+    AuthUser(caller): AuthUser,
+    Path(folder): Path<uuid::Uuid>,
+    Json(action): Json<crate::application::services::folder_pin_service::PinAction>,
+) -> Result<Json<crate::application::services::folder_pin_service::PinState>, AppError> {
+    Ok(Json(
+        state
+            .applications
+            .folder_pins
+            .manage_with_perms(caller.id, folder, action)
+            .await?,
+    ))
 }
 
 #[cfg(test)]

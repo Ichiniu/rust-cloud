@@ -42,6 +42,7 @@ export interface FormField {
 	value?: string;
 	placeholder?: string;
 	multiline?: boolean;
+	pin?: boolean;
 }
 
 export interface FormOptions {

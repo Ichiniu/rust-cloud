@@ -17594,6 +17594,9 @@
           "item_type"
         ],
         "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
           "expires_at": {
             "type": [
               "string",
@@ -23290,13 +23293,17 @@
           "created_at",
           "created_by",
           "access_count",
-          "download_count"
+          "download_count",
+          "can_edit"
         ],
         "properties": {
           "access_count": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "can_edit": {
+            "type": "boolean"
           },
           "created_at": {
             "type": "string",
@@ -24418,6 +24425,12 @@
       "UpdateShareDto": {
         "type": "object",
         "properties": {
+          "can_edit": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "expires_at": {
             "type": [
               "string",

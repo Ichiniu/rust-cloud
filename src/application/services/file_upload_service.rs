@@ -74,6 +74,11 @@ struct InstantUploadDeps {
 }
 
 impl FileUploadService {
+    /// Release a previously ingested blob when final authorization fails.
+    pub(crate) async fn discard_upload(&self, blob: &StoredBlob) {
+        self.file_write.release_uncommitted_blob(&blob.hash).await;
+    }
+
     /// Constructor with write port only (minimal).
     pub fn new(file_repository: Arc<FileBlobWriteRepository>) -> Self {
         Self {
@@ -325,31 +330,42 @@ impl FileUploadService {
         file_id: &str,
         blob: StoredBlob,
         source_modified_at: Option<i64>,
+        expected_hash: Option<&str>,
     ) -> Result<FileDto, DomainError> {
-        let Some(InstantUploadDeps { authz, .. }) = &self.instant_upload else {
-            return Err(DomainError::internal_error(
-                "FileUpload",
-                "instant upload is not wired (authz/dedup/quota missing)",
-            ));
-        };
-        let Some(file_read) = &self.file_read else {
-            return Err(DomainError::internal_error(
-                "FileUpload",
-                "read port is not wired",
-            ));
-        };
+        let preflight = async {
+            let Some(InstantUploadDeps { authz, .. }) = &self.instant_upload else {
+                return Err(DomainError::internal_error(
+                    "FileUpload",
+                    "instant upload is not wired (authz/dedup/quota missing)",
+                ));
+            };
+            let Some(file_read) = &self.file_read else {
+                return Err(DomainError::internal_error(
+                    "FileUpload",
+                    "read port is not wired",
+                ));
+            };
 
-        let file_uuid = Uuid::parse_str(file_id)
-            .map_err(|_| DomainError::not_found("File", file_id.to_string()))?;
-        authz
-            .require(
-                Subject::User(caller_id),
-                Permission::Update,
-                Resource::File(file_uuid),
-            )
-            .await?;
+            let file_uuid = Uuid::parse_str(file_id)
+                .map_err(|_| DomainError::not_found("File", file_id.to_string()))?;
+            authz
+                .require(
+                    Subject::User(caller_id),
+                    Permission::Update,
+                    Resource::File(file_uuid),
+                )
+                .await?;
 
-        let file = file_read.get_file(file_id).await?;
+            file_read.get_file(file_id).await
+        }
+        .await;
+        let file = match preflight {
+            Ok(file) => file,
+            Err(err) => {
+                self.file_write.release_uncommitted_blob(&blob.hash).await;
+                return Err(err);
+            }
+        };
         let (new_hash, updated_at) = self
             .file_write
             .update_file_content_with_blob(
@@ -361,7 +377,7 @@ impl FileUploadService {
                 // those bytes is exactly what belongs in the content clock.
                 source_modified_at,
                 caller_id,
-                None,
+                expected_hash,
             )
             .await?;
         // The file maps to a different blob now — stale cached content must
@@ -370,6 +386,11 @@ impl FileUploadService {
             cc.invalidate(file_id).await;
         }
 
+        self.apply_storage_usage_delta(
+            blob.size as i64 - file.size() as i64,
+            &file.folder_id().map(str::to_owned),
+            caller_id,
+        );
         let parts = file.into_parts();
         let updated = crate::domain::entities::file::File::with_timestamps_and_blob_hash(
             parts.id,
@@ -669,6 +690,7 @@ impl FileUploadUseCase for FileUploadService {
         caller_id: Uuid,
         source_modified_at: Option<i64>,
     ) -> Result<FileDto, DomainError> {
+        let checked=async {
         if let Some(fid) = folder_id.as_deref() {
             let Some(authz) = &self.authorization else {
                 return Err(DomainError::internal_error(
@@ -687,6 +709,12 @@ impl FileUploadUseCase for FileUploadService {
                 .await?;
         }
 
+            Ok(())
+        }.await;
+        if let Err(err) = checked {
+            self.discard_upload(&blob).await;
+            return Err(err);
+        }
         // §9 — forward the asserted mtime instead of the `None` that used
         // to be hardcoded here. That literal was the whole chunked-path
         // gap: every finalised chunked upload got `NOW()`, silently, and a

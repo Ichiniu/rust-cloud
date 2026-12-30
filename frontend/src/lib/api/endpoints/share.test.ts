@@ -8,7 +8,7 @@ vi.mock('$lib/api/client', () => ({
 vi.mock('$lib/api/csrf', () => ({ getCsrfHeaders: () => ({}) }));
 
 import { apiFetch, apiJson } from '$lib/api/client';
-import { getShareMeta, verifySharePassword } from './share';
+import { editSharedItem, writeSharedFile, getShareMeta, verifySharePassword } from './share';
 
 const fetchMock = apiFetch as unknown as ReturnType<typeof vi.fn>;
 const jsonMock = apiJson as unknown as ReturnType<typeof vi.fn>;
@@ -23,6 +23,14 @@ describe('share API calls', () => {
 		vi.clearAllMocks();
 		fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
 		jsonMock.mockResolvedValue({});
+	});
+	// An anonymous editor must never call a signed-in user's write endpoint.
+	it('scopes edits to one token and sends the original file version', async () => {
+		await editSharedItem('one/two', { action: 'rename_file', id: 'a', name: 'edited.txt' });
+		await writeSharedFile('one/two', { id: 'a', expected_hash: 'old' }, new Blob(['content']));
+		expect(fetchMock.mock.calls[0][0]).toBe('/api/s/one%2Ftwo/edit');
+		expect(fetchMock.mock.calls[1][0]).toBe('/api/s/one%2Ftwo/edit?id=a&expected_hash=old');
+		expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'PUT', retryUnauthorized: false });
 	});
 	it('hit the API for meta / verify', async () => {
 		await getShareMeta('t').catch(() => {});

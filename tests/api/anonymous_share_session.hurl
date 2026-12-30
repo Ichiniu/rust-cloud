@@ -170,6 +170,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":   "{{anon_folder_id}}",
   "item_type": "folder"
 }
@@ -184,6 +185,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":   "{{anon_folder_id}}",
   "item_type": "folder",
   "password":  "anon-ring-password-1!"

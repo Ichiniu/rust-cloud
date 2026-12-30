@@ -6,6 +6,7 @@ import type { ItemType, ShareItem } from '$lib/api/types';
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 export interface CreateShareInput {
+	canEdit?: boolean;
 	itemId: string;
 	/** Optional human-readable link name (stored as `item_name`). */
 	itemName?: string | null;
@@ -20,6 +21,7 @@ export interface CreateShareInput {
 export async function createShare(input: CreateShareInput): Promise<ShareItem> {
 	const body = {
 		item_id: input.itemId,
+		can_edit: input.canEdit ?? false,
 		item_name: input.itemName ?? null,
 		item_type: input.itemType,
 		password: input.password || null,
@@ -57,6 +59,7 @@ export async function getShareById(shareId: string): Promise<ShareItem> {
 }
 
 export interface UpdateShareInput {
+	canEdit?: boolean;
 	/** `null` clears the password; omit to leave it unchanged. */
 	password?: string | null;
 	/** ISO date string clears/sets; converted to epoch seconds. `null` clears. */
@@ -71,10 +74,12 @@ export interface UpdateShareInput {
  */
 export async function updateShare(shareId: string, input: UpdateShareInput): Promise<ShareItem> {
 	const body: {
+		can_edit?: boolean;
 		password?: string | null;
 		expires_at?: string | null;
 		max_downloads?: number | null;
 	} = {};
+	if (input.canEdit !== undefined) body.can_edit = input.canEdit;
 	if (input.password !== undefined) body.password = input.password;
 	if (input.expiresAt !== undefined) {
 		// Server now accepts RFC 3339 UTC strings.

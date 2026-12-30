@@ -59,6 +59,7 @@
 		 * and `expandFullRes` is exactly what issue #721 is about.
 		 */
 		readOnly?: boolean;
+		allowDownload?: boolean;
 		/** Share row id, when opened from a public link — content requests
 		 *  carry `?share=` so the cap charges that link. */
 		shareId?: string | null;
@@ -70,6 +71,7 @@
 		onDelete,
 		onDeleteRequested,
 		readOnly = false,
+		allowDownload = true,
 		shareId = null
 	}: Props = $props();
 
@@ -303,7 +305,13 @@
 		<div class="lb__content">
 			{#if isVideo(item)}
 				{#key item.id}
-					<video class="lb__media" controls autoplay poster={fileThumbnailUrl(item.id, 'large')}>
+					<video
+						controlslist={allowDownload ? undefined : 'nodownload'}
+						class="lb__media"
+						controls
+						autoplay
+						poster={fileThumbnailUrl(item.id, 'large')}
+					>
 						<source src={fileInlineUrl(item.id, shareId)} type={item.mime_type} />
 					</video>
 				{/key}
@@ -338,9 +346,13 @@
 					onclick={expandFullRes}><Icon name={fullResBusy ? 'spinner' : 'expand'} /></button
 				>
 			{/if}
-			<button class="lb__tool" title={t('common.download', 'Download')} onclick={download}>
-				<Icon name="download" />
-			</button>
+			{#if allowDownload}<button
+					class="lb__tool"
+					title={t('common.download', 'Download')}
+					onclick={download}
+				>
+					<Icon name="download" />
+				</button>{/if}
 			{#if !readOnly}
 				<button
 					class="lb__tool"

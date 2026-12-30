@@ -1070,15 +1070,46 @@ impl FileHandler {
         let etag = format!("\"{}\"", file_dto.etag);
 
         // ── ETag (304 Not Modified) ──────────────────────────────────
-        if let Some(resp) = not_modified_response(headers, &etag) {
+        let cached = not_modified_response(headers, &etag);
+        let parsed_range = headers
+            .get(header::RANGE)
+            .and_then(|h| h.to_str().ok())
+            .and_then(|v| parse_range_header(v).ok());
+        if let Ok(file_id) = uuid::Uuid::parse_str(&id) {
+            let Some(share_service) = state.applications.share_service.as_ref() else {
+                tracing::error!("share token download but share service is not configured");
+                return AppError::internal_error("Share service unavailable".to_string())
+                    .into_response();
+            };
+            let resource = crate::domain::services::authorization::Resource::File(file_id);
+            let explicit = params
+                .get("share")
+                .and_then(|v| uuid::Uuid::parse_str(v).ok());
+            use crate::application::services::share_service::DownloadRequest;
+            let request = if params
+                .get("inline")
+                .is_some_and(|v| v == "1" || v == "true")
+            {
+                DownloadRequest::Inline(&file_dto.mime_type)
+            } else if cached.is_some() || parsed_range.is_some() {
+                DownloadRequest::RangeOrNotModified
+            } else {
+                DownloadRequest::Attachment
+            };
+            if let Err(err) = share_service
+                .register_download(resource, &callers.0, authorized_as, explicit, request)
+                .await
+            {
+                return AppError::from(err).into_response();
+            }
+        }
+
+        if let Some(resp) = cached {
             return resp.into_response();
         }
 
         // ── Range Requests ───────────────────────────────────────────
-        if let Some(range_header) = headers.get(header::RANGE)
-            && let Ok(range_str) = range_header.to_str()
-            && let Ok(ranges) = parse_range_header(range_str)
-        {
+        if let Some(ranges) = parsed_range {
             let validated = ranges.validate(file_dto.size);
             if let Ok(valid_ranges) = validated {
                 if let Some(range) = valid_ranges.first() {
@@ -1115,10 +1146,7 @@ impl FileHandler {
                                 )
                                 .header(header::ACCEPT_RANGES, "bytes")
                                 .header(header::ETAG, &etag)
-                                .header(
-                                    header::CACHE_CONTROL,
-                                    "private, max-age=3600, must-revalidate",
-                                )
+                                .header(header::CACHE_CONTROL, "private, no-cache")
                                 .body(body)
                                 .unwrap()
                                 .into_response();
@@ -1136,30 +1164,6 @@ impl FileHandler {
                     .body(Body::empty())
                     .unwrap()
                     .into_response();
-            }
-        }
-
-        // ── Normal download (delegated to service) ───────────────────
-        // A share-token caller spends one download here, after metadata,
-        // 304 and Range requests have returned: those are browsing
-        // operations, and charging media scrubbing per seek would exhaust
-        // a small allowance before the visitor saved anything.
-        // shortcut: ranged GETs are free, so a client can bypass the cap by demanding ranges; upgrade if caps become a billing boundary.
-        if let Ok(file_id) = uuid::Uuid::parse_str(&id) {
-            let Some(share_service) = state.applications.share_service.as_ref() else {
-                tracing::error!("share token download but share service is not configured");
-                return AppError::internal_error("Share service unavailable".to_string())
-                    .into_response();
-            };
-            let resource = crate::domain::services::authorization::Resource::File(file_id);
-            let explicit = params
-                .get("share")
-                .and_then(|v| uuid::Uuid::parse_str(v).ok());
-            if let Err(err) = share_service
-                .register_download(resource, &callers.0, authorized_as, explicit)
-                .await
-            {
-                return AppError::from(err).into_response();
             }
         }
 
@@ -1200,10 +1204,7 @@ impl FileHandler {
                     .header(header::CONTENT_DISPOSITION, &disposition)
                     .header(header::CONTENT_LENGTH, dto_size)
                     .header(header::ETAG, &etag)
-                    .header(
-                        header::CACHE_CONTROL,
-                        "private, max-age=3600, must-revalidate",
-                    )
+                    .header(header::CACHE_CONTROL, "private, no-cache")
                     .header(header::ACCEPT_RANGES, "bytes")
                     .body(Body::from_stream(pinned_stream))
                     .unwrap()
@@ -1301,10 +1302,7 @@ impl FileHandler {
                             )
                             .header(header::ACCEPT_RANGES, "bytes")
                             .header(header::ETAG, &etag)
-                            .header(
-                                header::CACHE_CONTROL,
-                                "private, max-age=3600, must-revalidate",
-                            )
+                            .header(header::CACHE_CONTROL, "private, no-cache")
                             .body(Body::from_stream(stream))
                             .unwrap()
                             .into_response();
@@ -1329,10 +1327,7 @@ impl FileHandler {
                 .header(header::CONTENT_DISPOSITION, &disposition)
                 .header(header::CONTENT_LENGTH, stat.size)
                 .header(header::ETAG, &etag)
-                .header(
-                    header::CACHE_CONTROL,
-                    "private, max-age=3600, must-revalidate",
-                )
+                .header(header::CACHE_CONTROL, "private, no-cache")
                 .header(header::ACCEPT_RANGES, "bytes")
                 .body(Body::from_stream(stream))
                 .unwrap()
@@ -1684,10 +1679,7 @@ impl FileHandler {
             .header(header::CONTENT_TYPE, mime_type)
             .header(header::CONTENT_DISPOSITION, disposition)
             .header(header::ETAG, etag)
-            .header(
-                header::CACHE_CONTROL,
-                "private, max-age=3600, must-revalidate",
-            )
+            .header(header::CACHE_CONTROL, "private, no-cache")
             .header(header::VARY, "Accept-Encoding")
             .header(header::CONTENT_LENGTH, content.len())
             // X-Oxicloud-Cache advertises which tier served this

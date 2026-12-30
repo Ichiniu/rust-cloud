@@ -1,28 +1,7 @@
 <script lang="ts">
-	/**
-	 * Public share page.
-	 *
-	 * `GET /api/s/{token}` is the only share-specific call left: it resolves
-	 * the token, enforces the password gate, and — the part that matters —
-	 * issues the `oxi_shares` ring cookie. From that point the visitor holds
-	 * an anonymous session, and this page addresses the shared resource
-	 * through the ORDINARY API (`/api/folders/*`, `/api/files/*`) using the
-	 * ordinary components.
-	 *
-	 * That is the whole design: a share is a login method, not a parallel
-	 * application. The ~700 lines of bespoke grid, lightbox and lazy-video
-	 * wiring this file used to carry were a second implementation of
-	 * `ResourceList` + `PhotoLightbox`, and drifted from them — issue #721
-	 * (full-resolution images where the real grid uses thumbnails) was one
-	 * symptom.
-	 *
-	 * Read-only is enforced server-side: the anonymous allowlist admits seven
-	 * GET routes and nothing else. The `readOnly` props below are a UX
-	 * concern only — an affordance that can only ever 403 is worse than no
-	 * affordance. `ResourceList` needs no such prop because every mutating
-	 * action there is already opt-in via its own callback, and this page
-	 * simply passes none of them.
-	 */
+	// Reads use the signed share ring on the standard file and folder API.
+	// Edits use only the URL's token. The server checks the current role,
+	// password, expiration and target for each request.
 	import { page } from '$app/state';
 	import { onMount, untrack } from 'svelte';
 	import Icon from '$lib/icons/Icon.svelte';
@@ -30,7 +9,10 @@
 	import FileViewer from '$lib/components/FileViewer.svelte';
 	import FolderBreadcrumb from '$lib/components/FolderBreadcrumb.svelte';
 	import PhotoLightbox from '$lib/components/PhotoLightbox.svelte';
-	import ResourceList from '$lib/components/ResourceList.svelte';
+	import { confirmDialog, formDialog, promptDialog } from '$lib/stores/dialogs.svelte';
+	import { errorToast } from '$lib/utils/errors';
+	import { editSharedItem, readSharedText, writeSharedFile } from '$lib/api/endpoints/share';
+	import ResourceList, { isFile, type ContextAction } from '$lib/components/ResourceList.svelte';
 	import { fileDownloadUrl, getFile } from '$lib/api/endpoints/files';
 	import { fetchFolderPage, folderZipUrl } from '$lib/api/endpoints/folders';
 	import { latestRequest } from '$lib/utils/latestRequest';
@@ -76,9 +58,11 @@
 	const mediaFiles = $derived(files.filter(isMedia));
 
 	/** A capped link that has spent its allowance still opens for browsing. */
+	const editor = $derived(meta?.can_edit === true);
 	const downloadsExhausted = $derived(
-		meta?.max_downloads != null && meta.download_count >= meta.max_downloads
+		editor && meta?.max_downloads != null && meta.download_count >= meta.max_downloads
 	);
+	const allowDownload = $derived(editor && !downloadsExhausted);
 
 	/** `#folder=<id>` deep link, so a sub-folder stays bookmarkable. */
 	function hashFolderId(): string | undefined {
@@ -190,13 +174,20 @@
 	 * notice instead of the browser's error page for a 403 navigation.
 	 */
 	async function guardDownload(event: MouseEvent, url: string) {
+		if (!allowDownload) {
+			event.preventDefault();
+			return;
+		}
 		if (meta?.max_downloads == null) return;
 		event.preventDefault();
 		try {
 			const r = await getShareMeta(token);
 			if (r.status === 'ok') {
 				meta = r.data;
-				if (r.data.max_downloads != null && r.data.download_count >= r.data.max_downloads) {
+				if (
+					!r.data.can_edit ||
+					(r.data.max_downloads != null && r.data.download_count >= r.data.max_downloads)
+				) {
 					return;
 				}
 			}
@@ -205,6 +196,149 @@
 		}
 		location.assign(url);
 	}
+
+	let filePicker = $state<HTMLInputElement>();
+	let replacement: FileItem | null = null;
+	let writing = $state(false);
+	async function refreshEdited() {
+		if (folderId) await loadFolder(folderId);
+		else if (meta) viewerFile = await getFile(meta.item_id);
+	}
+	async function nameItem(item?: FileItem | FolderItem) {
+		if (!editor) return;
+		const id = item?.id ?? folderId;
+		if (!id) return;
+		const changed = await promptDialog({
+			title: item ? t('common.rename', 'Rename') : t('files.new_folder', 'New folder'),
+			defaultValue: item?.name,
+			selectOnOpen: 'name',
+			action: async (name) => {
+				if (!name.trim()) throw new Error(t('share.name_required', 'Enter a name.'));
+				await editSharedItem(token, {
+					action: !item ? 'create_folder' : isFile(item) ? 'rename_file' : 'rename_folder',
+					id,
+					name: name.trim()
+				});
+			}
+		});
+		if (changed) await refreshEdited();
+	}
+
+	async function trashItem(item: FileItem | FolderItem) {
+		if (!editor || item.id === meta?.item_id) return;
+		if (
+			await confirmDialog({
+				title: t('share.to_trash', 'Move to trash?'),
+				message: item.name,
+				danger: true,
+				confirmText: t('common.delete', 'Delete'),
+				action: () =>
+					editSharedItem(token, {
+						action: isFile(item) ? 'trash_file' : 'trash_folder',
+						id: item.id
+					})
+			})
+		)
+			await refreshEdited();
+	}
+
+	function chooseFile(file: FileItem | null = null) {
+		replacement = file;
+		if (!filePicker) return;
+		filePicker.value = '';
+		filePicker.click();
+	}
+	async function saveFile() {
+		const file = filePicker?.files?.[0];
+		const replace = replacement;
+		const parent = folderId;
+		if (!file || !editor || writing || (!parent && !replace)) return;
+		writing = true;
+		try {
+			if (replace) {
+				const current = await getFile(replace.id);
+				if (
+					!(await confirmDialog({
+						title: t('share.replace', 'Replace file?'),
+						message: current.name + ' → ' + file.name,
+						confirmText: t('share.replace_action', 'Replace'),
+						danger: true
+					}))
+				)
+					return;
+				await writeSharedFile(token, { id: current.id, expected_hash: current.content_hash }, file);
+			} else if (parent) await writeSharedFile(token, { id: parent, name: file.name }, file);
+			await refreshEdited();
+		} catch (e) {
+			errorToast(e);
+		} finally {
+			writing = false;
+		}
+	}
+	function canEditText(item: FileItem | FolderItem) {
+		return (
+			isFile(item) &&
+			item.size <= 1024 * 1024 &&
+			/^(text\/(plain|markdown|csv)|application\/json)(;|$)/i.test(item.mime_type)
+		);
+	}
+	async function editText(item: FileItem | FolderItem) {
+		if (!editor || !meta || !canEditText(item)) return;
+		try {
+			const current = await getFile(item.id);
+			if (!canEditText(current)) return;
+			const text = await readSharedText(item.id, meta.id);
+			const changed = await formDialog({
+				title: current.name,
+				fields: [{ key: 'body', label: t('files.edit', 'Edit'), multiline: true, value: text }],
+				confirmText: t('common.save', 'Save'),
+				action: async ({ body }) => {
+					// Textareas normalize line endings. Preserve a CRLF document.
+					const content = text.includes('\r\n') ? body.replace(/\r?\n/g, '\r\n') : body;
+					if (content !== text)
+						await writeSharedFile(
+							token,
+							{ id: current.id, expected_hash: current.content_hash },
+							new Blob([content])
+						);
+				}
+			});
+			if (changed) await refreshEdited();
+		} catch (e) {
+			errorToast(e);
+		}
+	}
+	const editorActions = $derived<ContextAction[]>([
+		{
+			key: 'rename',
+			label: t('common.rename', 'Rename'),
+			icon: 'pen',
+			run: (item) => void nameItem(item)
+		},
+		{
+			key: 'edit-text',
+			label: t('files.edit', 'Edit'),
+			icon: 'pen',
+			visible: canEditText,
+			run: (item) => void editText(item)
+		},
+		{
+			key: 'replace',
+			label: t('share.replace_action', 'Replace'),
+			icon: 'upload',
+			visible: isFile,
+			run: (item) => {
+				if (isFile(item)) chooseFile(item);
+			}
+		},
+		{
+			key: 'trash',
+			label: t('common.delete', 'Delete'),
+			icon: 'trash',
+			danger: true,
+			run: (item) => void trashItem(item)
+		}
+	]);
 
 	async function loadMeta() {
 		view = 'loading';
@@ -237,7 +371,7 @@
 				// Skip the auto-open once the allowance is spent: the viewer
 				// would fetch content, get 403, and replace the useful
 				// "limit reached" notice with a generic preview error.
-				viewerOpen = r.data.max_downloads == null || r.data.download_count < r.data.max_downloads;
+				viewerOpen = true;
 			}
 		} catch {
 			view = 'expired';
@@ -336,6 +470,12 @@
 	it. `flex-grow: 1` is what makes it fill the viewport.
 -->
 <main class="share main-content">
+	{#if editor}
+		<input type="file" hidden bind:this={filePicker} onchange={() => void saveFile()} />
+		{#if writing}<p class="share__writing" role="status">
+				{t('share.saving', 'Saving file…')}
+			</p>{/if}
+	{/if}
 	{#if view === 'loading'}
 		<p class="share__status">{t('common.loading', 'Loading…')}</p>
 	{:else if view === 'invalid'}
@@ -392,16 +532,29 @@
 			<Icon name="file" class="share__big-icon" />
 			<h1>{viewerFile.name}</h1>
 			<div class="share__file-actions">
+				<button type="button" class="share__btn" onclick={() => (viewerOpen = true)}>
+					<Icon name="expand" />{t('share.preview', 'Preview')}
+				</button>
+				{#if editor}
+					{@const file = viewerFile}
+					{#if canEditText(file)}
+						<button class="share__btn" onclick={() => void editText(file)}
+							>{t('files.edit', 'Edit')}</button
+						>
+					{/if}
+					<button class="share__btn" onclick={() => void nameItem(file)}
+						>{t('common.rename', 'Rename')}</button
+					>
+					<button class="share__btn" disabled={writing} onclick={() => chooseFile(file)}
+						>{t('share.replace_action', 'Replace')}</button
+					>
+				{/if}
 				{#if downloadsExhausted}
 					<p class="share__limit" role="status">
 						{t('share.download_limit_reached', 'This link has reached its download limit.')}
 					</p>
-				{:else}
+				{:else if allowDownload}
 					{@const downloadUrl = fileDownloadUrl(viewerFile.id, meta?.id)}
-					<button type="button" class="share__btn" onclick={() => (viewerOpen = true)}>
-						<Icon name="expand" />
-						{t('share.preview', 'Preview')}
-					</button>
 					<a
 						class="share__btn"
 						data-testid="public-share-download-btn"
@@ -440,6 +593,7 @@
 					hasMore={nextCursor !== undefined}
 					onloadmore={loadMore}
 					onopen={openItem}
+					contextActions={editor ? editorActions : undefined}
 					allowThumbnailGenerate={false}
 					emptyIcon="folder-open"
 					emptyText={t('share.empty', 'This shared folder is empty.')}
@@ -475,7 +629,13 @@
 					in here.
 				-->
 					{#snippet actions()}
-						{#if folderId}
+						{#if folderId && editor}
+							<button class="share__btn" disabled={writing} onclick={() => chooseFile()}
+								><Icon name="upload" />{t('common.upload', 'Upload')}</button
+							>
+							<button class="share__btn" onclick={() => void nameItem()}
+								><Icon name="folder-open" />{t('files.new_folder', 'New folder')}</button
+							>
 							{@const zipFolderId = folderId}
 							{#if downloadsExhausted}
 								<span class="share__limit" role="status">
@@ -502,16 +662,33 @@
 	{/if}
 </main>
 
-<PhotoLightbox items={mediaFiles} bind:index={lightboxIndex} readOnly shareId={meta?.id} />
+<PhotoLightbox
+	items={mediaFiles}
+	bind:index={lightboxIndex}
+	readOnly
+	{allowDownload}
+	shareId={meta?.id}
+/>
 
 <!--
 	One viewer for both shapes of share. Bound, so its own close button drives
 	`viewerOpen` back to false and the page beneath reappears — the folder grid
 	or the single-file card.
 -->
-<FileViewer bind:open={viewerOpen} file={viewerFile} readOnly shareId={meta?.id} />
+<FileViewer bind:open={viewerOpen} file={viewerFile} readOnly {allowDownload} shareId={meta?.id} />
 
 <style>
+	.share__writing {
+		position: fixed;
+		bottom: var(--space-5);
+		left: 50%;
+		transform: translateX(-50%);
+		padding: var(--space-3);
+		background: var(--color-bg-input);
+		color: var(--color-text);
+		border-radius: var(--radius-md);
+		z-index: 10;
+	}
 	/*
 	 * Layout comes from `main-content` + `content-area` (see the markup) —
 	 * the same global classes AppShell gives `/files`. Nothing here restates

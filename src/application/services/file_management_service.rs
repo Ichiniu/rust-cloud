@@ -843,6 +843,11 @@ impl FileManagementUseCase for FileManagementService {
         // copy_folder_tree = Read on the source folder + Create on the target parent.
         self.require_target_folder_perm(Some(source_folder_id), Permission::Read, caller_id)
             .await?;
+        if let Ok(id) = Uuid::parse_str(source_folder_id) {
+            self.authz
+                .require_web_pin(Subject::User(caller_id), Resource::Folder(id), true)
+                .await?;
+        }
         self.require_target_folder_perm(target_parent_id.as_deref(), Permission::Create, caller_id)
             .await?;
 

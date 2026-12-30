@@ -1,3 +1,4 @@
+pub mod link_editor;
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -111,6 +112,60 @@ pub struct ShareService {
     search: Option<Arc<SearchService>>,
 }
 
+#[derive(Clone, Copy)]
+pub enum DownloadRequest<'a> {
+    Attachment,
+    Inline(&'a str),
+    RangeOrNotModified,
+}
+
+fn previewable(mime: &str) -> bool {
+    let value = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        value.as_str(),
+        "application/pdf"
+            | "text/plain"
+            | "text/markdown"
+            | "text/csv"
+            | "application/json"
+            | "image/jpeg"
+            | "image/png"
+            | "image/webp"
+            | "image/gif"
+            | "image/avif"
+            | "image/bmp"
+            | "image/heic"
+            | "video/mp4"
+            | "video/webm"
+            | "video/ogg"
+            | "video/quicktime"
+            | "video/x-matroska"
+            | "video/x-m4v"
+            | "audio/mpeg"
+            | "audio/mp4"
+            | "audio/ogg"
+            | "audio/webm"
+            | "audio/flac"
+            | "audio/wav"
+            | "audio/x-wav"
+            | "audio/aac"
+    )
+}
+
+fn share_root(share: &Share) -> Result<Resource, DomainError> {
+    let id = Uuid::parse_str(share.item_id())
+        .map_err(|_| DomainError::validation_error("Invalid share item"))?;
+    Ok(match share.item_type() {
+        ShareItemType::File => Resource::File(id),
+        ShareItemType::Folder => Resource::Folder(id),
+    })
+}
+
 impl ShareService {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -212,10 +267,12 @@ impl ShareService {
             })?;
 
         if share.is_expired() {
+            tracing::info!(target:"audit",event="share.access_rejected",reason="expired",share_id=%share.id(),"Expired link");
             return Err(ShareServiceError::Expired.into());
         }
 
         if share.has_password() && !allow_password_protected {
+            tracing::info!(target:"audit",event="share.access_rejected",reason="password_required",share_id=%share.id(),"Password required");
             return Err(DomainError::new(
                 ErrorKind::AccessDenied,
                 "Share",
@@ -273,7 +330,13 @@ impl ShareService {
         self.fetch_share_resolved(token, unlocked).await
     }
 
-    /// Enforce and consume one download for a token-authorized content fetch.
+    async fn link_access(&self, id: Uuid, target: Resource) -> Result<Option<bool>, DomainError> {
+        self.share_repository
+            .live_link_access(id, target.id(), matches!(target, Resource::File(_)))
+            .await
+    }
+
+    /// Enforce the link's access level before delivering any content.
     ///
     /// `explicit_share` is the link whose page asked for the bytes
     /// (`?share=<id>`) and is authoritative when the caller actually holds it
@@ -286,20 +349,46 @@ impl ShareService {
         callers: &[Subject],
         authorized_as: Subject,
         explicit_share: Option<Uuid>,
+        request: DownloadRequest<'_>,
     ) -> Result<(), DomainError> {
-        if let Some(share_id) = explicit_share
-            && callers.iter().any(|s| s.token_id() == Some(share_id))
+        if matches!(resource, Resource::Folder(_)) {
+            self.authorization
+                .require_web_pin(authorized_as, resource, true)
+                .await?;
+        }
+        let id = if let Some(id) = explicit_share
+            && callers.iter().any(|s| s.token_id() == Some(id))
             && self
                 .authorization
-                .check(Subject::Token(share_id), Permission::Read, resource)
+                .check(Subject::Token(id), Permission::Read, resource)
                 .await?
         {
-            return self.charge_download(share_id, resource).await;
+            id
+        } else if let Some(id) = authorized_as.token_id() {
+            id
+        } else {
+            return Ok(());
+        };
+        // A signed ring proves possession, not the link's current access level.
+        let access = self.link_access(id, resource).await?;
+        if access != Some(true) {
+            if access == Some(false)
+                && matches!(request,DownloadRequest::Inline(mime) if previewable(mime))
+            {
+                return Ok(());
+            }
+            tracing::info!(target:"audit", event="share.download_rejected", reason=if access.is_some() {"viewer_only"} else {"outside_link"},share_id=%id,resource_id=%resource.id(),"Viewer download denied");
+            return Err(DomainError::access_denied(
+                "Share",
+                "This link only allows previews.",
+            ));
         }
-
-        match authorized_as.token_id() {
-            Some(share_id) => self.charge_download(share_id, resource).await,
-            None => Ok(()),
+        match request {
+            DownloadRequest::Attachment => self.charge_download(id, resource).await,
+            DownloadRequest::Inline(mime) if !previewable(mime) => {
+                self.charge_download(id, resource).await
+            }
+            _ => Ok(()),
         }
     }
 
@@ -363,6 +452,15 @@ impl ShareUseCase for ShareService {
                 resource_for_authz,
             )
             .await?;
+        if dto.can_edit {
+            self.authorization
+                .require(
+                    Subject::User(user_id),
+                    Permission::Update,
+                    resource_for_authz,
+                )
+                .await?;
+        }
 
         // D5: `forbid_public_links` policy gate. The drive owner can
         // disable anonymous-link creation on every resource in their
@@ -465,7 +563,8 @@ impl ShareUseCase for ShareService {
             password_hash,
         )
         .map_err(|e| ShareServiceError::Validation(e.to_string()))?
-        .with_max_downloads(dto.max_downloads);
+        .with_max_downloads(dto.max_downloads)
+        .with_edit_access(dto.can_edit);
 
         let saved_share = self
             .share_repository
@@ -560,6 +659,15 @@ impl ShareUseCase for ShareService {
     ) -> Result<ShareDto, DomainError> {
         // SECURITY: ownership-verified lookup — prevents IDOR
         let mut share = self.fetch_owned_share(id, requester_id).await?;
+        if dto.can_edit == Some(true) {
+            let root = share_root(&share)?;
+            self.authorization
+                .require(Subject::User(requester_id), Permission::Share, root)
+                .await?;
+            self.authorization
+                .require(Subject::User(requester_id), Permission::Update, root)
+                .await?;
+        }
 
         // Update password if provided (async, semaphore-bounded)
         if let Some(password) = dto.password {
@@ -593,7 +701,7 @@ impl ShareUseCase for ShareService {
 
         let updated_share = self
             .share_repository
-            .update_share(&share)
+            .update_share(&share, dto.can_edit)
             .await
             .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
 
@@ -921,7 +1029,7 @@ mod tests {
             }
             let updated = self
                 .share_repository
-                .update_share(&share)
+                .update_share(&share, dto.can_edit)
                 .await
                 .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
             Ok(ShareDto::from_entity(&updated, &self.base_url))
@@ -1002,7 +1110,7 @@ mod tests {
             }
             let updated = share.increment_access_count();
             self.share_repository
-                .update_share(&updated)
+                .update_share(&updated, None)
                 .await
                 .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
             Ok(())
@@ -1378,7 +1486,11 @@ mod tests {
             Ok(true)
         }
 
-        async fn update_share(&self, share: &Share) -> Result<Share, DomainError> {
+        async fn update_share(
+            &self,
+            share: &Share,
+            _can_edit: Option<bool>,
+        ) -> Result<Share, DomainError> {
             let mut shares = self.shares.lock().unwrap();
 
             let id_str = share.id().to_string();
@@ -1414,6 +1526,21 @@ mod tests {
         }
     }
 
+    // An inline query must not turn archives or scriptable documents into previews.
+    #[test]
+    fn viewer_preview_types() {
+        assert!(super::previewable("video/mp4; codecs=avc1"));
+        assert!(super::previewable("image/png"));
+        for mime in [
+            "application/zip",
+            "application/octet-stream",
+            "text/html",
+            "image/svg+xml",
+        ] {
+            assert!(!super::previewable(mime));
+        }
+    }
+
     #[tokio::test]
     async fn test_create_shared_link() {
         let config = Arc::new(AppConfig::default());
@@ -1428,6 +1555,7 @@ mod tests {
 
         // Test creating a file share
         let dto = CreateShareDto {
+            can_edit: false,
             item_id: "test_file_id".to_string(),
             item_name: Some("test_file.txt".to_string()),
             item_type: "file".to_string(),

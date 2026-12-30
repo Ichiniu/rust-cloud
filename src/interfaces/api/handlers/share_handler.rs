@@ -11,8 +11,13 @@ use serde::Deserialize;
 use serde_json::json;
 use utoipa::ToSchema;
 
-use crate::application::services::share_service::ShareService;
+use crate::application::services::share_service::{
+    ShareService,
+    link_editor::{Edit, Write},
+};
+use crate::common::di::AppState;
 use crate::infrastructure::services::{share_ring, share_unlock_cookie};
+use crate::interfaces::upload_ingest;
 use crate::{
     application::{
         dtos::share_dto::{CreateShareDto, UpdateShareDto},
@@ -88,6 +93,80 @@ pub struct GetSharesQuery {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct VerifyPasswordRequest {
     pub password: String,
+}
+
+fn public_links(state: &AppState) -> Result<&ShareService, AppError> {
+    state
+        .share_service
+        .as_deref()
+        .ok_or_else(|| AppError::not_found("Sharing unavailable"))
+}
+
+pub async fn edit_shared_item(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Json(edit): Json<Edit>,
+) -> Result<StatusCode, AppError> {
+    let unlock = unlock_jwt_from_headers(&headers, &token);
+    public_links(&state)?
+        .edit_with_perms(&token, unlock.as_deref(), edit, &state.applications)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn write_shared_item(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+    Query(write): Query<Write>,
+    req: axum::extract::Request,
+) -> Result<StatusCode, AppError> {
+    let links = public_links(&state)?;
+    let quota = state
+        .storage_usage_service
+        .as_deref()
+        .ok_or_else(|| AppError::internal_error("Quota service unavailable"))?;
+    let unlock = unlock_jwt_from_headers(req.headers(), &token);
+    let size = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .ok_or_else(|| AppError::bad_request("Content-Length required"))?;
+    let storage = &state.core.config.storage;
+    if size > storage.direct_put_max_bytes.min(storage.max_upload_size) {
+        return Err(AppError::payload_too_large(
+            "File exceeds the direct upload limit.",
+        ));
+    }
+    links
+        .check_write_with_perms(&token, unlock.as_deref(), &write, size as u64, quota)
+        .await?;
+    let dedup = &state.core.blob_handler;
+    let blob = upload_ingest::ingest_stream_to_cas(
+        req.into_body().into_data_stream(),
+        dedup,
+        write.name.as_deref().unwrap_or("file"),
+        "application/octet-stream",
+        size,
+        None,
+    )
+    .await?;
+    if blob.size != size as u64 {
+        upload_ingest::discard_ingested(dedup, &blob).await;
+        return Err(AppError::bad_request("Incomplete upload"));
+    }
+    links
+        .write_with_perms(
+            &token,
+            unlock.as_deref(),
+            write,
+            blob.stored(),
+            blob.content_type,
+            &state.applications.file_upload_service,
+            quota,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Create a new shared link

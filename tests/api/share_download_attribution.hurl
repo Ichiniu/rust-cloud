@@ -49,6 +49,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":       "{{shared_file_id}}",
   "item_type":     "file",
   "max_downloads": 3
@@ -64,6 +65,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":       "{{shared_file_id}}",
   "item_type":     "file",
   "max_downloads": 1

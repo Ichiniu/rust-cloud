@@ -1114,6 +1114,9 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
 
         // Protected API routes — require valid JWT token
         let protected_api = api_routes
+            .layer(axum::middleware::from_fn(
+                oxicloud::interfaces::middleware::auth::web_pin_context,
+            ))
             // `route_layer`, NOT `layer` — this must run AFTER routing so
             // `MatchedPath` is populated. It confines anonymous public-share
             // sessions to an explicit allowlist and is independent of the

@@ -21,6 +21,7 @@ pub struct Share {
     /// through the link, not when the link is opened.
     max_downloads: Option<u32>,
     download_count: u64,
+    can_edit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,7 @@ impl Share {
             access_count: 0,
             max_downloads: None,
             download_count: 0,
+            can_edit: false,
         })
     }
 
@@ -92,6 +94,7 @@ impl Share {
             access_count,
             max_downloads,
             download_count,
+            can_edit: false,
         }
     }
 
@@ -135,6 +138,15 @@ impl Share {
 
     pub fn max_downloads(&self) -> Option<u32> {
         self.max_downloads
+    }
+
+    pub fn can_edit(&self) -> bool {
+        self.can_edit
+    }
+
+    pub fn with_edit_access(mut self, can_edit: bool) -> Self {
+        self.can_edit = can_edit;
+        self
     }
 
     pub fn download_count(&self) -> u64 {

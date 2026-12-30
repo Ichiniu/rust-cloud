@@ -57,3 +57,16 @@ it('submits a form dialog with every field value', async () => {
 	await fireEvent.click(screen.getByTestId('dialog-host-submit-btn'));
 	await expect(p).resolves.toEqual({ name: 'new', description: 'new desc' });
 });
+
+// A numeric type would drop leading zeroes and expose the PIN on screen.
+it('masks the PIN and keeps the six digits intact', async () => {
+	render(DialogHost);
+	const result = formDialog({ title: 'PIN', fields: [{ key: 'pin', label: 'PIN', pin: true }] });
+	const input = (await screen.findByTestId('dialog-host-input-pin')) as HTMLInputElement;
+	expect(input.type).toBe('password');
+	expect(input.inputMode).toBe('numeric');
+	expect(input.maxLength).toBe(6);
+	await fireEvent.input(input, { target: { value: '001234' } });
+	await fireEvent.click(screen.getByTestId('dialog-host-submit-btn'));
+	await expect(result).resolves.toEqual({ pin: '001234' });
+});

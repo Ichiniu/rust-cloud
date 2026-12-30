@@ -304,6 +304,8 @@ impl Drop for ParentLeaderGuard<'_> {
     }
 }
 
+mod pins;
+
 impl PgAclEngine {
     pub fn new(
         pool: Arc<PgPool>,
@@ -1680,6 +1682,18 @@ impl AuthorizationEngine for PgAclEngine {
             .check_inner(subject, permission, resource, &counters)
             .await;
 
+        if matches!(result, Ok(true)) {
+            self.require_web_pin(
+                subject,
+                resource,
+                matches!(
+                    permission,
+                    Permission::Share | Permission::Update | Permission::Delete
+                ),
+            )
+            .await?;
+        }
+
         // Single structured debug line per check. No-op when subscriber
         // filter is at INFO or above. See plan, "Debug instrumentation".
         tracing::debug!(
@@ -1728,6 +1742,10 @@ impl AuthorizationEngine for PgAclEngine {
                 .await;
         }
 
+        let blocked = match subject {
+            Subject::User(user) => self.hidden_by_pin(user, file_ids, true).await?,
+            _ => HashSet::new(),
+        };
         let mut drive_readable: HashMap<Uuid, bool> = HashMap::new();
         for (_, drive_id) in &pairs {
             if !drive_readable.contains_key(drive_id) {
@@ -1741,6 +1759,9 @@ impl AuthorizationEngine for PgAclEngine {
 
         let mut allowed: HashSet<Uuid> = HashSet::with_capacity(pairs.len());
         for (file_id, drive_id) in &pairs {
+            if blocked.contains(file_id) {
+                continue;
+            }
             if drive_readable.get(drive_id).copied().unwrap_or(false) {
                 allowed.insert(*file_id);
             } else if self

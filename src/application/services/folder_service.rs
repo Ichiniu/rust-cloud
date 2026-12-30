@@ -182,6 +182,21 @@ impl FolderService {
         Ok(folders.into_iter().map(FolderDto::from).collect())
     }
 
+    /// Check the whole tree before streaming a folder through batch ZIP.
+    pub(crate) async fn require_subtree_with_perms(
+        &self,
+        id: &str,
+        caller_id: Uuid,
+    ) -> Result<(), DomainError> {
+        let resource = Self::folder_resource(id)?;
+        self.authz
+            .require(Subject::User(caller_id), Permission::Read, resource)
+            .await?;
+        self.authz
+            .require_web_pin(Subject::User(caller_id), resource, true)
+            .await
+    }
+
     /// Helper: parse a folder id string into a `Resource::Folder`. Returns
     /// `DomainError::not_found` on parse error (anti-enumeration — the same
     /// error as "folder does not exist").

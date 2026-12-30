@@ -11,6 +11,7 @@
 		createFolder,
 		deleteFolder,
 		fetchFolderPage,
+		folderPin,
 		getFolderAncestors,
 		moveFolder,
 		renameFolder,
@@ -53,7 +54,7 @@
 	} from '$lib/api/endpoints/wopi';
 	import { addTracks, createPlaylist, listPlaylists } from '$lib/api/endpoints/music';
 	import { copyFiles, copyFolders } from '$lib/api/endpoints/batch';
-	import { apiFetch, withBase } from '$lib/api/client';
+	import { ApiError, apiFetch, withBase } from '$lib/api/client';
 	import { getCsrfHeaders } from '$lib/api/csrf';
 	import { deleteConfirmLabel } from '$lib/utils/deleteConfirm';
 	import { isCopyDrop, ITEM_DRAG_MIME } from '$lib/utils/dragModifiers';
@@ -74,7 +75,7 @@
 	import { useFolderTopic } from '$lib/composables/useFolderTopic.svelte';
 	import log from 'loglevel';
 	import { t } from '$lib/i18n/index.svelte';
-	import { confirmDialog, promptDialog } from '$lib/stores/dialogs.svelte';
+	import { confirmDialog, promptDialog, formDialog } from '$lib/stores/dialogs.svelte';
 	import { drives as drivesStore } from '$lib/stores/drives.svelte';
 	import { files as filesStore } from '$lib/stores/files.svelte';
 	import { session } from '$lib/stores/session.svelte';
@@ -262,6 +263,61 @@
 	// Bumped on every load; a stale in-flight response checks this before it
 	// writes state, so a fast navigation can't be clobbered by an older fetch.
 	let loadSeq = 0;
+	let pinStatus = $state<import('$lib/api/types').FolderPinState | null>(null);
+	let unlocking = false;
+
+	async function requestPin(id: string, action: 'set' | 'unlock' | 'remove') {
+		const setting = action === 'set';
+		const title = setting
+			? t('pin.set', 'Lock with PIN')
+			: action === 'unlock'
+				? t('pin.unlock', 'Unlock folder')
+				: t('pin.remove', 'Remove PIN');
+		const answer = await formDialog({
+			title,
+			message: setting
+				? t(
+						'pin.scope',
+						'Protect this folder in your web account. Existing shares and sync keep working.'
+					)
+				: action === 'unlock'
+					? t('pin.duration', 'Enter your PIN to unlock this folder for 15 minutes on this device.')
+					: t('pin.verify', 'Enter your current PIN to remove protection.'),
+			confirmText: title,
+			fields: [
+				{ key: 'pin', label: t('pin.digits', '6-digit PIN'), pin: true },
+				...(setting ? [{ key: 'confirm', label: t('pin.confirm', 'Confirm PIN'), pin: true }] : [])
+			],
+			action: async ({ pin, confirm }) => {
+				if (!/^[0-9]{6}$/.test(pin)) throw new Error(t('pin.invalid', 'Enter exactly six digits.'));
+				if (setting && pin !== confirm)
+					throw new Error(t('pin.mismatch', 'The PINs do not match.'));
+				await folderPin(id, { action, pin });
+			}
+		});
+		return answer !== null;
+	}
+
+	async function changePin(id: string, action: 'set' | 'remove' | 'lock') {
+		try {
+			if (action === 'lock') await folderPin(id, { action });
+			else if (!(await requestPin(id, action))) return;
+			invalidateFolderCache();
+			if (action !== 'remove' && (id === currentId || !listing.folders.some((f) => f.id === id))) {
+				listing = { folders: [], files: [] };
+				orderedItems = [];
+				await goto(resolve('/files'), { replaceState: true });
+			}
+			ui.notify(
+				action === 'remove'
+					? t('pin.removed', 'Folder PIN removed')
+					: t('pin.locked', 'Folder locked'),
+				'success'
+			);
+		} catch (e) {
+			errorToast(e);
+		}
+	}
 
 	/**
 	 * Load the current folder's listing.
@@ -396,6 +452,28 @@
 			error = null;
 		} catch (e) {
 			if (seq !== loadSeq) return;
+			if (e instanceof ApiError && e.status === 423 && e.errorType === 'FolderPinRequired') {
+				listing = { folders: [], files: [] };
+				orderedItems = [];
+				pageCursor = undefined;
+				if (unlocking) return;
+				unlocking = true;
+				let unlocked: boolean;
+				try {
+					unlocked = await requestPin(e.message, 'unlock');
+				} finally {
+					unlocking = false;
+				}
+				if (currentId !== folderId) return;
+				if (unlocked) {
+					breadcrumbToken++;
+					await reload();
+				} else {
+					error = t('pin.locked', 'Folder locked');
+					await goto(resolve('/files'), { replaceState: true });
+				}
+				return;
+			}
 			const status = (e as { status?: number })?.status;
 			error =
 				status === 403
@@ -1864,6 +1942,16 @@
 		e.preventDefault();
 		e.stopPropagation();
 		ctxTarget = { id, name, kind };
+		pinStatus = null;
+		if (kind === 'folder' && !id.startsWith('ext:')) {
+			void folderPin(id, { action: 'status' })
+				.then((status) => {
+					if (ctxTarget?.id === id) pinStatus = status;
+				})
+				.catch(() => {
+					/* The rest of the menu remains available. */
+				});
+		}
 		ctxReturnFocus = e.currentTarget as HTMLElement | null;
 		// Raw click coords — `ContextMenu` clamps them against the panel's
 		// measured size once it mounts, which the hard-coded `200`/`320`
@@ -2034,6 +2122,30 @@
 					goto(resolve(`/files/${tg.id}`));
 				}
 			});
+			if (pinStatus) {
+				if (pinStatus.unlocked)
+					entries.push({
+						key: 'pin-lock',
+						label: t('pin.lock_now', 'Lock now on all devices'),
+						icon: 'lock',
+						testid: 'files-ctx-pin-lock',
+						onselect: () => {
+							closeContext();
+							void changePin(tg.id, 'lock');
+						}
+					});
+				const protectedFolder = pinStatus.protected;
+				entries.push({
+					key: 'folder-pin',
+					label: protectedFolder ? t('pin.remove', 'Remove PIN') : t('pin.set', 'Lock with PIN'),
+					icon: protectedFolder ? 'lock-open' : 'lock',
+					testid: 'files-ctx-folder-pin',
+					onselect: () => {
+						closeContext();
+						void changePin(tg.id, protectedFolder ? 'remove' : 'set');
+					}
+				});
+			}
 			entries.push({
 				key: 'download-zip',
 				label: t('files.download_zip', 'Download as ZIP'),

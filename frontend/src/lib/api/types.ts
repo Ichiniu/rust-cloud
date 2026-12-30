@@ -92,7 +92,16 @@ export interface FileItem {
 	match_source?: string;
 }
 
+export interface FolderPinState {
+	protected: boolean;
+	unlocked: boolean;
+}
+export type FolderPinAction =
+	| { action: 'status' | 'lock' }
+	| { action: 'set' | 'unlock' | 'remove'; pin: string };
+
 export interface ShareItem {
+	can_edit?: boolean;
 	access_count: number;
 	/** RFC 3339 UTC timestamp. */
 	created_at: string;

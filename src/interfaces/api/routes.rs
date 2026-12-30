@@ -138,20 +138,14 @@ pub fn create_public_api_routes(app_state: &Arc<AppState>) -> Router<Arc<AppStat
                     axum::middleware::from_fn_with_state(verify_limiter, rate_limit_share_verify),
                 ),
             )
-            .with_state(share_service);
+            .with_state(share_service)
+            .route(
+                "/{token}/edit",
+                post(share_handler::edit_shared_item).put(share_handler::write_shared_item),
+            );
 
-        // `/s/{token}` and `/s/{token}/verify` are all that remain of the
-        // public-share API. They are a LOGIN METHOD: they resolve the token,
-        // enforce the password gate, and issue the `oxi_shares` ring cookie.
-        // Everything a visitor does afterwards — browsing, thumbnails,
-        // downloads, zips — goes through the ordinary `/api/folders/*` and
-        // `/api/files/*` routes, authorized by the ReBAC grant the share
-        // already owns.
-        //
-        // The six endpoints that used to live here (download, contents,
-        // contents/{folder_id}, file/{file_id}, zip, zip/{folder_id}) were a
-        // parallel implementation of that surface and are gone; see the
-        // Phase 4 commit for what they were and why they could not stay.
+        // Browsing uses the signed ring on the normal read-only API.
+        // Mutations instead require the specific link and live Editor access.
         router = router.nest("/s", public_share_router);
     }
 
@@ -236,6 +230,10 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> Router<Arc<AppState>> {
         // round-trip vs the pre-2026-07-26 per-segment `getFolder` walk
         // on the /files client. Returns caller-visible parents (walk
         // stops at share/drive-membership boundary) + access_source.
+        .route(
+            "/{id}/pin",
+            post(crate::interfaces::api::handlers::folder_handler::manage_pin),
+        )
         .route("/{id}/ancestors", get(get_folder_ancestors))
         .route("/{id}/rename", put(rename_folder))
         .route("/{id}/move", put(move_folder))

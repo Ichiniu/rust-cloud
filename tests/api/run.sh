@@ -629,6 +629,7 @@ HURL_FILES=( \
   "$API_DIR/anonymous_share_session.hurl" \
   "$API_DIR/share_download_limits.hurl" \
   "$API_DIR/share_download_attribution.hurl" \
+  "$API_DIR/folder_pin_public_roles.hurl" \
   "$API_DIR/permissions.hurl" \
   "$API_DIR/grants.hurl" \
   "$API_DIR/grant_cleanup.hurl" \

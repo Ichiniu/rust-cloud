@@ -25,10 +25,13 @@ pub struct ShareDto {
     /// `None` = unlimited.
     pub max_downloads: Option<u32>,
     pub download_count: u64,
+    pub can_edit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateShareDto {
+    #[serde(default)]
+    pub can_edit: bool,
     pub item_id: String,
     pub item_name: Option<String>,
     pub item_type: String,
@@ -49,6 +52,7 @@ pub struct CreateShareDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateShareDto {
+    pub can_edit: Option<bool>,
     pub password: Option<String>,
     /// See [`CreateShareDto::expires_at`] for the lenient wire contract.
     #[serde(
@@ -90,6 +94,7 @@ impl ShareDto {
             access_count: share.access_count(),
             max_downloads: share.max_downloads(),
             download_count: share.download_count(),
+            can_edit: share.can_edit(),
         }
     }
 }

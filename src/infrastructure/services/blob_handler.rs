@@ -2024,7 +2024,7 @@ impl BlobHandler {
                         SELECT 1
                           FROM storage.files f
                           JOIN storage.chunk_manifests m ON m.file_hash = f.blob_hash
-                         WHERE m.chunk_hashes @> ARRAY[c.h]
+                         WHERE m.chunk_hashes @> ARRAY[c.h] AND auth.pin_visible($2,$4,f.folder_id)
                            AND EXISTS (
                                  SELECT 1 FROM storage.role_grants g
                                   WHERE g.resource_type = 'drive'
@@ -2040,7 +2040,7 @@ impl BlobHandler {
                     )
                  OR EXISTS (
                         SELECT 1 FROM storage.files f2
-                         WHERE f2.blob_hash = c.h
+                         WHERE f2.blob_hash = c.h AND auth.pin_visible($2,$4,f2.folder_id)
                            AND EXISTS (
                                  SELECT 1 FROM storage.role_grants g
                                   WHERE g.resource_type = 'drive'
@@ -2058,6 +2058,7 @@ impl BlobHandler {
         .bind(hashes)
         .bind(caller_id)
         .bind(include_uploads)
+        .bind(crate::application::services::folder_pin_service::web_pin_session(caller_id))
         .fetch_all(self.pool.as_ref())
         .await
         .map(|rows| rows.into_iter().collect())
@@ -2120,7 +2121,7 @@ impl BlobHandler {
                                  SELECT 1
                                    FROM storage.files f
                                    JOIN storage.chunk_manifests m ON m.file_hash = f.blob_hash
-                                  WHERE m.chunk_hashes @> ARRAY[b.hash::text]
+                                  WHERE m.chunk_hashes @> ARRAY[b.hash::text] AND auth.pin_visible($2,$3,f.folder_id)
                                     AND EXISTS (
                                           SELECT 1 FROM storage.role_grants g
                                            WHERE g.resource_type = 'drive'
@@ -2136,7 +2137,7 @@ impl BlobHandler {
                              )
                           OR EXISTS (
                                  SELECT 1 FROM storage.files f2
-                                  WHERE f2.blob_hash = b.hash
+                                  WHERE f2.blob_hash = b.hash AND auth.pin_visible($2,$3,f2.folder_id)
                                     AND EXISTS (
                                           SELECT 1 FROM storage.role_grants g
                                            WHERE g.resource_type = 'drive'
@@ -2154,6 +2155,7 @@ impl BlobHandler {
             )
             .bind(batch)
             .bind(caller_id)
+            .bind(crate::application::services::folder_pin_service::web_pin_session(caller_id))
             .fetch_all(pool)
             .await;
             match rows {
@@ -2761,30 +2763,10 @@ impl BlobHandler {
     /// commenters are excluded — they can't legitimately upload into
     /// a drive, so they can't claim "already-uploaded" via dedup.
     pub async fn user_owns_blob_reference(&self, hash: &str, user_id: &str) -> bool {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(
-                SELECT 1
-                  FROM storage.files f
-                 WHERE f.blob_hash = $1
-                   AND EXISTS (
-                         SELECT 1 FROM storage.role_grants g
-                          WHERE g.resource_type = 'drive'
-                            AND g.resource_id   = f.drive_id
-                            AND g.role IN ('owner', 'editor', 'contributor')
-                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND (
-                                  (g.subject_type = 'user'  AND g.subject_id = $2::uuid)
-                               OR (g.subject_type = 'group' AND g.subject_id IN
-                                       (SELECT storage.caller_group_ids($2::uuid)))
-                                )
-                       )
-             )",
-        )
-        .bind(hash)
-        .bind(user_id)
-        .fetch_one(self.pool.as_ref())
-        .await
-        .unwrap_or(false)
+        self.user_owned_blob_references(&[hash.to_string()], user_id)
+            .await
+            .iter()
+            .any(|h| h == hash)
     }
 
     /// Batch variant of [`Self::user_owns_blob_reference`]: given candidate
@@ -2807,7 +2789,7 @@ impl BlobHandler {
         sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT f.blob_hash
                FROM storage.files f
-              WHERE f.blob_hash = ANY($1)
+              WHERE f.blob_hash = ANY($1) AND auth.pin_visible($2::uuid,$3,f.folder_id)
                 AND EXISTS (
                       SELECT 1 FROM storage.role_grants g
                        WHERE g.resource_type = 'drive'
@@ -2823,6 +2805,11 @@ impl BlobHandler {
         )
         .bind(hashes)
         .bind(user_id)
+        .bind(
+            uuid::Uuid::parse_str(user_id)
+                .ok()
+                .and_then(crate::application::services::folder_pin_service::web_pin_session),
+        )
         .fetch_all(self.pool.as_ref())
         .await
         .unwrap_or_default()

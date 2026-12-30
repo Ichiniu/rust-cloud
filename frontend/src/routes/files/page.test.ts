@@ -1,38 +1,45 @@
 import { it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const { goto, pageState, session, ui, confirmDialog, promptDialog } = vi.hoisted(() => ({
-	goto: vi.fn(),
-	pageState: { params: { path: '' }, url: new URL('http://localhost/files') } as {
-		params: { path: string };
-		url: URL;
-	},
-	session: {
-		user: { id: 'me', username: 'admin', is_external: false },
-		isExternalUser: false,
-		// The message bus probes the session before requesting a WS
-		// ticket — this page subscribes to folder topics, so the stub
-		// has to answer.
-		isAuthenticated: true,
-		load: async () => null,
-		loadHomeFolder: vi.fn(async () => 'home'),
-		refresh: vi.fn(async () => {})
-	},
-	ui: {
-		notify: vi.fn(),
-		startProgress: vi.fn(() => 1),
-		updateProgress: vi.fn(),
-		finishProgress: vi.fn()
-	},
-	confirmDialog: vi.fn(),
-	promptDialog: vi.fn()
-}));
+const { goto, pageState, session, ui, confirmDialog, promptDialog, formDialog } = vi.hoisted(
+	() => ({
+		goto: vi.fn(),
+		pageState: { params: { path: '' }, url: new URL('http://localhost/files') } as {
+			params: { path: string };
+			url: URL;
+		},
+		session: {
+			user: { id: 'me', username: 'admin', is_external: false },
+			isExternalUser: false,
+			// The message bus probes the session before requesting a WS
+			// ticket — this page subscribes to folder topics, so the stub
+			// has to answer.
+			isAuthenticated: true,
+			load: async () => null,
+			loadHomeFolder: vi.fn(async () => 'home'),
+			refresh: vi.fn(async () => {})
+		},
+		ui: {
+			notify: vi.fn(),
+			startProgress: vi.fn(() => 1),
+			updateProgress: vi.fn(),
+			finishProgress: vi.fn()
+		},
+		confirmDialog: vi.fn(),
+		formDialog: vi.fn(),
+		promptDialog: vi.fn()
+	})
+);
 vi.mock('$app/navigation', () => ({ goto }));
 vi.mock('$app/state', () => ({ page: pageState }));
 vi.mock('$lib/stores/session.svelte', () => ({ session }));
 vi.mock('$lib/stores/ui.svelte', () => ({ ui }));
-vi.mock('$lib/stores/dialogs.svelte', () => ({ confirmDialog, promptDialog }));
-vi.mock('$lib/api/client', () => ({ apiFetch: vi.fn(), withBase: (p: string) => p }));
+vi.mock('$lib/stores/dialogs.svelte', () => ({ confirmDialog, promptDialog, formDialog }));
+vi.mock('$lib/api/client', () => ({
+	ApiError: class extends Error {},
+	apiFetch: vi.fn(),
+	withBase: (p: string) => p
+}));
 
 // The page subscribes to its folder's topic on mount. Left real, that starts
 // the message bus in a component test: the ticket exchange goes through
@@ -87,6 +94,7 @@ vi.mock('$lib/api/endpoints/files', () => ({
 vi.mock('$lib/api/endpoints/folders', () => ({
 	createFolder: vi.fn(),
 	deleteFolder: vi.fn(),
+	folderPin: vi.fn(),
 	fetchFolderPage: vi.fn(),
 	folderZipUrl: () => '/zip',
 	getFolder: vi.fn(async (id: string) => ({ id, name: id })),
@@ -104,7 +112,7 @@ vi.mock('$lib/api/endpoints/folders', () => ({
 	renameFolder: vi.fn()
 }));
 
-import { fetchFolderPage, createFolder, deleteFolder } from '$lib/api/endpoints/folders';
+import { folderPin, fetchFolderPage, createFolder, deleteFolder } from '$lib/api/endpoints/folders';
 import {
 	deleteFile,
 	startZipExtraction,
@@ -112,7 +120,7 @@ import {
 	uploadFileWithProgress
 } from '$lib/api/endpoints/files';
 import { resolveOwnedHashes, tryDeltaUpload } from '$lib/api/endpoints/deltaUpload';
-import { apiFetch } from '$lib/api/client';
+import { ApiError, apiFetch } from '$lib/api/client';
 import { files as filesStore } from '$lib/stores/files.svelte';
 import FilesPage from './[...path]/+page.svelte';
 
@@ -410,4 +418,25 @@ it('batch-favorites the selection via the favorites batch endpoint', async () =>
 			expect.objectContaining({ method: 'POST' })
 		)
 	);
+});
+
+// A direct link to a nested folder must challenge for the locked ancestor, then retry.
+it('unlocks the ancestor returned by the server before refreshing the listing', async () => {
+	withListing();
+	m(fetchFolderPage).mockRejectedValueOnce(
+		Object.assign(new ApiError(423, 'Locked', '/'), {
+			status: 423,
+			errorType: 'FolderPinRequired',
+			message: 'ancestor'
+		})
+	);
+	formDialog.mockImplementationOnce(async (opts) => {
+		await opts.action({ pin: '001234' });
+		return { pin: '001234' };
+	});
+	render(FilesPage);
+	await waitFor(() =>
+		expect(folderPin).toHaveBeenCalledWith('ancestor', { action: 'unlock', pin: '001234' })
+	);
+	await waitFor(() => expect(fetchFolderPage).toHaveBeenCalledTimes(2));
 });

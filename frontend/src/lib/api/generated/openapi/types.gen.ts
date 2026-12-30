@@ -987,6 +987,7 @@ export type CreatePlaylistDto = {
 };
 
 export type CreateShareDto = {
+    can_edit?: boolean;
     /**
      * Inbound request accepts an integer epoch second OR an RFC 3339
      * string — see `timestamp_helpers::deserialize_flex_datetime_option`.
@@ -5686,6 +5687,7 @@ export type SetupAdminDto = {
 
 export type ShareDto = {
     access_count: number;
+    can_edit: boolean;
     /**
      * Creation timestamp (RFC 3339 UTC).
      */
@@ -6464,6 +6466,7 @@ export type UpdateProfileDto = {
 };
 
 export type UpdateShareDto = {
+    can_edit?: boolean | null;
     /**
      * See [`CreateShareDto::expires_at`] for the lenient wire contract.
      */

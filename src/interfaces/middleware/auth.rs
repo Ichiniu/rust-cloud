@@ -862,6 +862,21 @@ pub async fn require_admin(request: Request, next: Next) -> Response {
     AuthError::TokenNotProvided.into_response()
 }
 
+/// Only the protected web API has personal PIN restrictions. DAV uses the
+/// same authentication middleware but deliberately keeps its sync rights.
+pub async fn web_pin_context(
+    axum::Extension(caller): axum::Extension<Arc<CurrentUser>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    crate::application::services::folder_pin_service::web_session(
+        caller.id,
+        caller.token.session_id,
+        next.run(request),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

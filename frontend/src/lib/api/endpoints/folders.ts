@@ -3,7 +3,14 @@ import { apiErrorFromResponse, apiFetch, apiJson } from '$lib/api/client';
 import { getCsrfHeaders } from '$lib/api/csrf';
 import { withBase } from '$lib/utils/appPath';
 import { rememberFolderName } from '$lib/utils/folderCache';
-import type { FileItem, FolderAncestorsResponse, FolderItem, ItemType } from '$lib/api/types';
+import type {
+	FolderPinAction,
+	FolderPinState,
+	FileItem,
+	FolderAncestorsResponse,
+	FolderItem,
+	ItemType
+} from '$lib/api/types';
 import type { FolderOrderBy } from '$lib/api/generated/openapi/types.gen';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -12,6 +19,16 @@ const NO_CACHE: RequestInit = {
 	cache: 'no-store',
 	headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
 };
+
+export function folderPin(id: string, action: FolderPinAction): Promise<FolderPinState> {
+	return apiJson<FolderPinState>(`/api/folders/${encodeURIComponent(id)}/pin`, {
+		method: 'POST',
+		credentials: 'same-origin',
+		cache: 'no-store',
+		headers: { ...JSON_HEADERS, ...getCsrfHeaders() },
+		body: JSON.stringify(action)
+	});
+}
 
 export interface FolderListing {
 	folders: FolderItem[];

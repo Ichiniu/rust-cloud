@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { confirmDialog } from '$lib/stores/dialogs.svelte';
 	import { errorToast } from '$lib/utils/errors';
 	import { useAsyncAction } from '$lib/composables/useAsyncAction.svelte';
 	import {
@@ -644,6 +645,36 @@
 	// Create-link inline-error UX via the shared composable. See the
 	// `addGrantAction` comment above for the scope rationale.
 	const createLinkAction = useAsyncAction();
+	let linkAccess = $state('viewer');
+	let changingAccess = $state(false);
+
+	async function changeAccess(share: ShareItem, select: HTMLSelectElement) {
+		const canEdit = select.value === 'editor';
+		select.value = share.can_edit ? 'editor' : 'viewer';
+		if (changingAccess) return;
+		changingAccess = true;
+		try {
+			if (
+				canEdit &&
+				!(await confirmDialog({
+					title: t('share.allow_edit', 'Allow public editing?'),
+					message: t(
+						'share.editor_access',
+						'Anyone with this link can edit and download without signing in.'
+					),
+					confirmText: t('share.editor_enable', 'Enable Editor')
+				}))
+			)
+				return;
+			const updated = await updateShare(share.id, { canEdit });
+			share.can_edit = updated.can_edit;
+			if (item) onchange?.(item.id);
+		} catch (e) {
+			errorToast(e);
+		} finally {
+			changingAccess = false;
+		}
+	}
 	let newLinkName = $state('');
 	let password = $state('');
 	let expiresAt = $state<string | null>(null);
@@ -796,12 +827,14 @@
 		const ok = await createLinkAction.run(async () => {
 			await createShare({
 				itemId: target.id,
+				canEdit: linkAccess === 'editor',
 				itemName: newLinkName.trim() || target.name,
 				itemType: targetKind,
 				password: password || null,
 				expiresAt: expiresAt || null,
-				maxDownloads
+				maxDownloads: linkAccess === 'editor' ? maxDownloads : null
 			});
+			linkAccess = 'viewer';
 			newLinkName = '';
 			password = '';
 			expiresAt = null;
@@ -867,6 +900,7 @@
 
 	$effect(() => {
 		if (open && item) {
+			linkAccess = 'viewer';
 			void loadGrants();
 			void loadShares();
 			// Idempotent and usually already resolved (the sidebar picker
@@ -876,6 +910,11 @@
 		}
 	});
 </script>
+
+{#snippet accessOptions()}
+	<option value="viewer">{t('share.viewer_label', 'Viewer')}</option>
+	<option value="editor">{t('share.editor_label', 'Editor')}</option>
+{/snippet}
 
 <!-- ── Reusable expiry chip ───────────────────────────────────────────────
 
@@ -1286,6 +1325,28 @@
 			{/if}
 		{:else}
 			<section class="sh-create">
+				<label class="sh-access">
+					<span>{t('share.access', 'Link access')}</span>
+					<select
+						class="role-select"
+						data-testid="share-link-access"
+						bind:value={linkAccess}
+						disabled={createLinkAction.busy}
+					>
+						{@render accessOptions()}
+					</select>
+				</label>
+				<p class="sh-policy">
+					{linkAccess === 'editor'
+						? t(
+								'share.editor_access',
+								'Anyone with this link can edit and download without signing in.'
+							)
+						: t(
+								'share.viewer_access',
+								'Preview files and play media. Downloads and changes are disabled.'
+							)}
+				</p>
 				<div class="sh-fields">
 					<label>
 						<span>{t('share.link_name', 'Link name (optional)')}</span>
@@ -1333,24 +1394,24 @@
 							}}
 						/>
 					</label>
-					<label>
-						<span>{t('share.download_limit', 'Download limit (optional)')}</span>
-						<input
-							type="number"
-							min="1"
-							step="1"
-							inputmode="numeric"
-							placeholder={t('share.download_limit_placeholder', 'Unlimited')}
-							data-testid="share-dialog-link-downloads-input"
-							value={maxDownloads ?? ''}
-							oninput={(e) => {
-								const raw = e.currentTarget.value.trim();
-								const n = Number(raw);
-								maxDownloads =
-									raw === '' || !Number.isFinite(n) ? null : Math.max(1, Math.trunc(n));
-							}}
-						/>
-					</label>
+					{#if linkAccess === 'editor'}<label>
+							<span>{t('share.download_limit', 'Download limit (optional)')}</span>
+							<input
+								type="number"
+								min="1"
+								step="1"
+								inputmode="numeric"
+								placeholder={t('share.download_limit_placeholder', 'Unlimited')}
+								data-testid="share-dialog-link-downloads-input"
+								value={maxDownloads ?? ''}
+								oninput={(e) => {
+									const raw = e.currentTarget.value.trim();
+									const n = Number(raw);
+									maxDownloads =
+										raw === '' || !Number.isFinite(n) ? null : Math.max(1, Math.trunc(n));
+								}}
+							/>
+						</label>{/if}
 				</div>
 				<!--
 					One slot, two modes. While the form is submittable this states
@@ -1421,7 +1482,17 @@
 									>{s.item_name || t('share.sharedLink', 'Shared link')}</span
 								>
 							</span>
-							{#if s.max_downloads !== null}
+							<select
+								class="role-select"
+								data-testid={`share-link-access-${s.id}`}
+								aria-label={t('share.access', 'Link access') + ' · ' + (s.item_name ?? '')}
+								value={s.can_edit ? 'editor' : 'viewer'}
+								disabled={changingAccess}
+								onchange={(e) => void changeAccess(s, e.currentTarget)}
+							>
+								{@render accessOptions()}
+							</select>
+							{#if s.can_edit && s.max_downloads !== null}
 								<span
 									class="link-row__expiry"
 									title={t('share.download_limit', 'Download limit (optional)')}
@@ -2016,7 +2087,16 @@
 		font-size: var(--text-sm);
 	}
 
+	.sh-access {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		font-weight: 500;
+	}
+
 	.link-row {
+		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);

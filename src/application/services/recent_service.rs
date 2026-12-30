@@ -124,7 +124,21 @@ impl RecentItemsUseCase for RecentService {
         let limit_value = limit
             .unwrap_or(self.max_recent_items)
             .min(self.max_recent_items);
-        let items = self.repo.get_recent_items(user_id, limit_value).await?;
+        let mut items = self.repo.get_recent_items(user_id, limit_value).await?;
+        let parents: Vec<_> = items
+            .iter()
+            .filter_map(|r| r.parent_id.as_deref()?.parse::<Uuid>().ok())
+            .collect();
+        let hidden = self
+            .authorization
+            .hidden_by_pin(user_id, &parents, false)
+            .await?;
+        items.retain(|r| {
+            r.parent_id
+                .as_deref()
+                .and_then(|id| id.parse::<Uuid>().ok())
+                .is_none_or(|id| !hidden.contains(&id))
+        });
         info!(
             "Retrieved {} recent items for user {}",
             items.len(),
@@ -249,6 +263,13 @@ impl RecentService {
             None
         };
 
+        // Filter parent IDs in one query, including nested locked folders.
+        let parents: Vec<_> = rows.iter().filter_map(|r| r.parent_id).collect();
+        let hidden = self
+            .authorization
+            .hidden_by_pin(user_id, &parents, false)
+            .await?;
+        rows.retain(|r| r.parent_id.is_none_or(|id| !hidden.contains(&id)));
         Ok((rows, next_cursor))
     }
 }

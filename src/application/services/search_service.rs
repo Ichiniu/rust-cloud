@@ -620,8 +620,23 @@ impl SearchService {
             self.folder_repository
                 .suggest_folders_by_name(folder_id, query, limit, caller_id),
         );
-        let files = files?;
-        let folders = folders?;
+        let mut files = files?;
+        let mut folders = folders?;
+        if let Some(authz) = self.authorization.as_ref() {
+            let ids: Vec<_> = files
+                .iter()
+                .filter_map(|f| f.folder_id())
+                .chain(folders.iter().filter_map(|f| f.parent_id()))
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect();
+            let blocked = authz.hidden_by_pin(caller_id, &ids, false).await?;
+            let allowed = |id: Option<&str>| {
+                id.and_then(|id| Uuid::parse_str(id).ok())
+                    .is_none_or(|p| !blocked.contains(&p))
+            };
+            files.retain(|f| allowed(f.folder_id()));
+            folders.retain(|f| allowed(f.parent_id()));
+        }
 
         let mut suggestions: Vec<SearchSuggestionItem> =
             Vec::with_capacity(files.len() + folders.len());
@@ -724,7 +739,8 @@ impl SearchUseCase for SearchService {
         // miss, runs the closure exactly once while the other callers await it
         // — so a burst of identical queries no longer floods Postgres or drains
         // the connection pool (the old get-from-cache fast path is subsumed).
-        self.search_cache
+        let mut results = self
+            .search_cache
             .try_get_with(cache_key, async move {
                 let start = Instant::now();
                 let query = criteria.name_contains.as_deref().unwrap_or("");
@@ -1040,7 +1056,35 @@ impl SearchUseCase for SearchService {
                     shared.entity_type,
                     shared.message.clone(),
                 )
-            })
+            })?;
+        // Results are cached by account, but unlocks are scoped to one session.
+        // Filter after every cache hit, without changing the shared entry.
+        if let Some(authz) = self.authorization.as_ref() {
+            let ids: Vec<_> = results
+                .files
+                .iter()
+                .filter_map(|f| f.folder_id.as_deref())
+                .chain(
+                    results
+                        .folders
+                        .iter()
+                        .filter_map(|f| f.parent_id.as_deref()),
+                )
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect();
+            let blocked = authz.hidden_by_pin(user_id, &ids, false).await?;
+            if !blocked.is_empty() {
+                let out = Arc::make_mut(&mut results);
+                let allowed = |id: Option<&str>| {
+                    id.and_then(|s| Uuid::parse_str(s).ok())
+                        .is_none_or(|p| !blocked.contains(&p))
+                };
+                out.files.retain(|f| allowed(f.folder_id.as_deref()));
+                out.folders.retain(|f| allowed(f.parent_id.as_deref()));
+                out.total_count = None;
+            }
+        }
+        Ok(results)
     }
 
     /// Returns quick suggestions for autocomplete. Delegates to the

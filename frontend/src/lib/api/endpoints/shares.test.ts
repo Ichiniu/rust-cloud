@@ -36,3 +36,14 @@ it('maps maxDownloads onto the wire as max_downloads', async () => {
 	const untouched = JSON.parse((f.mock.calls[2][1] as { body: string }).body);
 	expect('max_downloads' in untouched).toBe(false);
 });
+
+// Omitting a role on a password change must not promote or demote a link.
+it('defaults to Viewer, writes both role changes and omits unrelated fields', async () => {
+	await shares.createShare({ itemId: 'i', itemType: 'folder' });
+	await shares.updateShare('s', { canEdit: true });
+	await shares.updateShare('s', { canEdit: false });
+	await shares.updateShare('s', { password: 'pw' });
+	const bodies = f.mock.calls.map(([, init]) => JSON.parse(init.body));
+	expect(bodies[0].can_edit).toBe(false);
+	expect(bodies.slice(1)).toEqual([{ can_edit: true }, { can_edit: false }, { password: 'pw' }]);
+});

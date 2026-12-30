@@ -402,7 +402,7 @@ impl DeltaUploadService {
                 self.commit_jobs.insert(job_id, Arc::clone(&job));
 
                 let svc = Arc::clone(self);
-                tokio::spawn(async move {
+                tokio::spawn(super::folder_pin_service::inherit_web_session(async move {
                     let terminal = match svc.pin_chunks_for_commit(caller_id, validated).await {
                         Ok(PreparedCommit::Done { file, created }) => CommitJobTerminal::Done {
                             file: Box::new(file),
@@ -429,7 +429,7 @@ impl DeltaUploadService {
                         },
                     };
                     *job.result.write().await = Some(terminal);
-                });
+                }));
 
                 Ok(DeltaAsyncCommitOutcome::Accepted { job_id })
             }
@@ -950,6 +950,7 @@ impl DeltaUploadService {
                         file_id,
                         blob,
                         source_modified_at,
+                        None,
                     )
                     .await
             }

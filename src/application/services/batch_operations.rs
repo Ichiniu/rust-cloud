@@ -846,6 +846,10 @@ impl BatchOperationService {
                 .await
             {
                 Ok(root_folder) => {
+                    self.folder_service
+                        .require_subtree_with_perms(folder_id, user_id)
+                        .await
+                        .map_err(BatchOperationError::Domain)?;
                     match self
                         .add_folder_subtree_to_zip(&mut zip, folder_id, &root_folder)
                         .await

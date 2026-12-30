@@ -91,7 +91,21 @@ impl FavoritesUseCase for FavoritesService {
     /// Get all favorites for a user
     async fn get_favorites(&self, user_id: Uuid) -> Result<Vec<FavoriteItemDto>> {
         info!("Getting favorites for user: {}", user_id);
-        let favorites = self.repo.get_favorites(user_id).await?;
+        let mut favorites = self.repo.get_favorites(user_id).await?;
+        let parents: Vec<_> = favorites
+            .iter()
+            .filter_map(|r| r.parent_id.as_deref()?.parse::<Uuid>().ok())
+            .collect();
+        let hidden = self
+            .authorization
+            .hidden_by_pin(user_id, &parents, false)
+            .await?;
+        favorites.retain(|r| {
+            r.parent_id
+                .as_deref()
+                .and_then(|id| id.parse::<Uuid>().ok())
+                .is_none_or(|id| !hidden.contains(&id))
+        });
         info!(
             "Retrieved {} favorites for user {}",
             favorites.len(),
@@ -282,6 +296,13 @@ impl FavoritesService {
             None
         };
 
+        // Filter parent IDs in one query, including nested locked folders.
+        let parents: Vec<_> = rows.iter().filter_map(|r| r.parent_id).collect();
+        let hidden = self
+            .authorization
+            .hidden_by_pin(user_id, &parents, false)
+            .await?;
+        rows.retain(|r| r.parent_id.is_none_or(|id| !hidden.contains(&id)));
         Ok((rows, next_cursor))
     }
 }

@@ -133,15 +133,17 @@ impl ZipExtractionService {
             },
         );
         let svc = self.clone();
-        tokio::spawn(async move {
+        tokio::spawn(super::folder_pin_service::inherit_web_session(async move {
             let _permit = permit;
             let result = async {
                 svc.blobs.add_reference(&hash).await?;
                 let worker = svc.clone();
                 let source_hash = hash.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    worker.extract(caller, file, parent, &name, &source_hash, size)
-                })
+                let result = tokio::task::spawn_blocking(
+                    super::folder_pin_service::inherit_web_session_blocking(move || {
+                        worker.extract(caller, file, parent, &name, &source_hash, size)
+                    }),
+                )
                 .await;
                 // Release the snapshot even if the decoder panicked.
                 if let Err(err) = svc.blobs.remove_reference(&hash).await {
@@ -166,7 +168,7 @@ impl ZipExtractionService {
                     state,
                 },
             );
-        });
+        }));
         Ok(id)
     }
 

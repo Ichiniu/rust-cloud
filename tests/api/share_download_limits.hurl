@@ -83,6 +83,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":       "{{loose_file_id}}",
   "item_type":     "file",
   "max_downloads": 1
@@ -101,6 +102,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":       "{{zip_folder_id}}",
   "item_type":     "folder",
   "max_downloads": 1
@@ -119,6 +121,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":   "{{zip_folder_id}}",
   "item_type": "folder"
 }
@@ -137,6 +140,7 @@ POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 {
+  "can_edit": true,
   "item_id":       "{{zip_folder_id}}",
   "item_type":     "folder",
   "max_downloads": 0

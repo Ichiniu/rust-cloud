@@ -234,7 +234,12 @@ it('switches to the link tab and creates a public link', async () => {
 	await fireEvent.click(screen.getByTestId('share-dialog-create-btn'));
 	await waitFor(() =>
 		expect(createShare).toHaveBeenCalledWith(
-			expect.objectContaining({ itemId: 'f1', itemName: 'My link', itemType: 'file' })
+			expect.objectContaining({
+				itemId: 'f1',
+				itemName: 'My link',
+				itemType: 'file',
+				canEdit: false
+			})
 		)
 	);
 });
@@ -723,5 +728,19 @@ it('grants a calendar with the chosen role', async () => {
 			'editor',
 			null
 		)
+	);
+});
+
+// Anonymous editing must require an explicit role choice.
+it('creates an editor link only after choosing Editor', async () => {
+	m(createShare).mockResolvedValue({ id: 's1', can_edit: true });
+	render(ShareDialog, { props: { open: true, item } });
+	await fireEvent.click(await screen.findByTestId('share-dialog-link-tab'));
+	const access = screen.getByTestId('share-link-access') as HTMLSelectElement;
+	expect(access.value).toBe('viewer');
+	await fireEvent.change(access, { target: { value: 'editor' } });
+	await fireEvent.click(screen.getByTestId('share-dialog-create-btn'));
+	await waitFor(() =>
+		expect(createShare).toHaveBeenCalledWith(expect.objectContaining({ canEdit: true }))
 	);
 });

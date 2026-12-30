@@ -97,6 +97,7 @@ pub trait ShareStoragePort: Send + Sync + 'static {
     async fn update_share(
         &self,
         share: &crate::domain::entities::share::Share,
+        can_edit: Option<bool>,
     ) -> Result<crate::domain::entities::share::Share, DomainError>;
 
     /// Atomically bump a link's access counter (public share landing).
@@ -117,7 +118,8 @@ pub trait ShareStoragePort: Send + Sync + 'static {
         if share.is_expired() {
             return Ok(0);
         }
-        self.update_share(&share.increment_access_count()).await?;
+        self.update_share(&share.increment_access_count(), None)
+            .await?;
         Ok(1)
     }
 

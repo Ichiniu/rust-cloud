@@ -760,6 +760,7 @@ impl FileBlobReadRepository {
                         SELECT DISTINCT ON (fi.blob_hash) fi.*
                           FROM storage.files fi
                          WHERE fi.drive_id = a.id
+                           AND auth.pin_visible($1,$6,fi.folder_id)
                            AND NOT fi.is_trashed
                            {kind_pred}
                            {favorite_pred}
@@ -784,6 +785,7 @@ impl FileBlobReadRepository {
             .bind(cursor_id)
             .bind(limit)
             .bind(filter.drive_id)
+            .bind(crate::application::services::folder_pin_service::web_pin_session(caller_id))
             .fetch_all(self.pool.as_ref())
             .await
             .map_err(|e| {

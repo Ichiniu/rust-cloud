@@ -256,6 +256,12 @@ pub fn status_for_kind(kind: ErrorKind) -> StatusCode {
 
 impl From<DomainError> for AppError {
     fn from(err: DomainError) -> Self {
+        if err.entity_type == "FolderPin" {
+            if let Some(id) = err.entity_id {
+                return Self::new(StatusCode::LOCKED, id, "FolderPinRequired");
+            }
+            return Self::new(status_for_kind(err.kind), err.message, "FolderPin");
+        }
         let status_code = status_for_kind(err.kind);
 
         Self {

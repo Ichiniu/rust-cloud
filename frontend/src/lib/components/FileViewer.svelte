@@ -33,6 +33,7 @@
 		 * Viewing, zooming and download stay: those are what the link grants.
 		 */
 		readOnly?: boolean;
+		allowDownload?: boolean;
 		/** Share row id, when opened from a public link — attaches `?share=` to
 		 *  every content request so the cap charges that link. */
 		shareId?: string | null;
@@ -59,6 +60,7 @@
 		file,
 		onrefresh,
 		readOnly = false,
+		allowDownload = true,
 		shareId = null,
 		files = [],
 		onnavigate
@@ -400,31 +402,31 @@
 								{t('files.edit', 'Edit')}
 							</button>
 						{/if}
-						<a
-							class="btn btn-secondary btn-sm"
-							data-testid="file-viewer-download-link"
-							href={fileDownloadUrl(file.id, shareId)}
-							download
-							rel="external"
-							onclick={(e) => {
-								if (shouldUseChunkedDownload(file.size)) {
-									e.preventDefault();
-									void downloadSingleFile(file, shareId);
-								}
-							}}
-						>
-							<Icon name="download" />
-							{t('common.download', 'Download')}
-						</a>
-						<a
-							class="btn btn-secondary btn-sm"
-							data-testid="file-viewer-open-new-tab-link"
-							href={fileInlineUrl(file.id, shareId)}
-							target="_blank"
-							rel="external noreferrer"
-						>
-							<Icon name="external-link-alt" />
-						</a>
+						{#if allowDownload}<a
+								class="btn btn-secondary btn-sm"
+								data-testid="file-viewer-download-link"
+								href={fileDownloadUrl(file.id, shareId)}
+								download
+								rel="external"
+								onclick={(e) => {
+									if (!shareId && shouldUseChunkedDownload(file.size)) {
+										e.preventDefault();
+										void downloadSingleFile(file, shareId);
+									}
+								}}
+							>
+								<Icon name="download" />
+								{t('common.download', 'Download')}
+							</a>
+							<a
+								class="btn btn-secondary btn-sm"
+								data-testid="file-viewer-open-new-tab-link"
+								href={fileInlineUrl(file.id, shareId)}
+								target="_blank"
+								rel="external noreferrer"
+							>
+								<Icon name="external-link-alt" />
+							</a>{/if}
 					{/if}
 					<button
 						class="fv__close"
@@ -475,23 +477,23 @@
 								>
 									<Icon name="external-link-alt" />
 								</a>
-								<a
-									class="fv__tool"
-									data-testid="file-viewer-collab-download-link"
-									href={fileDownloadUrl(file.id, shareId)}
-									download
-									rel="external"
-									title={t('common.download', 'Download')}
-									aria-label={t('common.download', 'Download')}
-									onclick={(e) => {
-										if (shouldUseChunkedDownload(file.size)) {
-											e.preventDefault();
-											void downloadSingleFile(file, shareId);
-										}
-									}}
-								>
-									<Icon name="download" />
-								</a>
+								{#if allowDownload}<a
+										class="fv__tool"
+										data-testid="file-viewer-collab-download-link"
+										href={fileDownloadUrl(file.id, shareId)}
+										download
+										rel="external"
+										title={t('common.download', 'Download')}
+										aria-label={t('common.download', 'Download')}
+										onclick={(e) => {
+											if (!shareId && shouldUseChunkedDownload(file.size)) {
+												e.preventDefault();
+												void downloadSingleFile(file, shareId);
+											}
+										}}
+									>
+										<Icon name="download" />
+									</a>{/if}
 								{#if canEdit && !readOnly}
 									<button
 										class="fv__tool"
@@ -515,10 +517,20 @@
 					/>
 				{:else if kind === 'video'}
 					<!-- svelte-ignore a11y_media_has_caption -->
-					<video class="fv__media" src={fileInlineUrl(file.id, shareId)} controls preload="metadata"
+					<video
+						controlslist={allowDownload ? undefined : 'nodownload'}
+						class="fv__media"
+						src={fileInlineUrl(file.id, shareId)}
+						controls
+						preload="metadata"
 					></video>
 				{:else if kind === 'audio'}
-					<audio class="fv__audio" src={fileInlineUrl(file.id, shareId)} controls></audio>
+					<audio
+						controlslist={allowDownload ? undefined : 'nodownload'}
+						class="fv__audio"
+						src={fileInlineUrl(file.id, shareId)}
+						controls
+					></audio>
 				{:else if kind === 'pdf'}
 					{#if pdfError}
 						<div class="fv__status fv__status--center">
@@ -526,7 +538,11 @@
 							<p>{t('files.preview_failed', 'Could not load preview.')}</p>
 						</div>
 					{:else if pdfUrl}
-						<iframe class="fv__pdf" src={pdfUrl} title={file.name}></iframe>
+						<iframe
+							class="fv__pdf"
+							src={allowDownload ? pdfUrl : pdfUrl + '#toolbar=0'}
+							title={file.name}
+						></iframe>
 					{:else if pdfData}
 						<PdfPreview data={pdfData} name={file.name} />
 					{:else}

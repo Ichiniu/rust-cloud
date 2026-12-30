@@ -34,7 +34,11 @@
 	// purpose: it needs `inputEl`, which does not exist until after.
 	$effect.pre(() => {
 		const c = dialogs.current;
-		if (c && c !== lastId) {
+		if (!c) {
+			values = {};
+			value = '';
+			lastId = null;
+		} else if (c !== lastId) {
 			lastId = c;
 			value = c.kind === 'prompt' ? (c.opts.defaultValue ?? '') : '';
 			lastErrorSeen = null;
@@ -136,7 +140,14 @@
 								disabled={dialogs.busy}></textarea>
 						{:else}
 							<input
-								type="text"
+								type={field.pin ? 'password' : 'text'}
+								inputmode={field.pin ? 'numeric' : undefined}
+								pattern={field.pin ? '[0-9]{6}' : undefined}
+								maxlength={field.pin ? 6 : undefined}
+								required={field.pin}
+								oninput={oninputChange}
+								aria-invalid={dialogs.error ? 'true' : undefined}
+								aria-describedby={dialogs.error ? 'dialog-host-error' : undefined}
 								data-testid={`dialog-host-input-${field.key}`}
 								bind:value={values[field.key]}
 								placeholder={field.placeholder ?? ''}

@@ -379,3 +379,21 @@ it.each([404, 500])('shows an active PDF HTTP %i failure', async (status) => {
 	});
 	await waitFor(() => expect(screen.getByText('Could not load preview.')).toBeTruthy());
 });
+
+// The toolbar and the native media menu both used to offer downloads.
+it('keeps public video playback while hiding Viewer downloads', async () => {
+	render(FileViewer, {
+		props: {
+			open: true,
+			readOnly: true,
+			allowDownload: false,
+			shareId: 'viewer',
+			file: file({ name: 'clip.mp4', mime_type: 'video/mp4', category: 'Video' })
+		}
+	});
+	await waitFor(() =>
+		expect(document.querySelector('video')?.getAttribute('controlslist')).toBe('nodownload')
+	);
+	expect(screen.queryByTestId('file-viewer-download-link')).toBeNull();
+	expect(screen.queryByTestId('file-viewer-open-new-tab-link')).toBeNull();
+});
