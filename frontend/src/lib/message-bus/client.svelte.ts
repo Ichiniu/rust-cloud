@@ -1359,23 +1359,22 @@ async function makeMessageBus(): Promise<MessageBusClient> {
 		return assign(new PerTabMessageBusClient(), 'PerTabMessageBusClient');
 	}
 
-	// Lazy-load `detect` so a browser that never reaches shared mode
-	// (Safari < 16.4, enterprise CSP) doesn't pay the bundle cost for
-	// `worker-core` + `shared-worker-bridge` chunks on first paint.
-	const { trySharedWorker } = await import('./detect');
-	// Vite only rewrites the worker-URL pattern at the LITERAL
-	// `new SharedWorker(new URL('./worker.ts', import.meta.url), ...)`
-	// site — passing the URL through a function as a string would ship
-	// the worker as raw .ts and the browser would refuse the MIME.
-	// So the factory encapsulates the exact construction expression.
-	const bridge = await trySharedWorker(
-		() =>
-			new SharedWorker(new URL('./worker.ts', import.meta.url), {
-				type: 'module',
-				name: 'oxi-bus'
-			})
-	);
-	if (bridge) return assign(bridge, 'SharedWorkerBridge');
+	// Shared mode is optional. A failed dynamic import or a browser policy
+	// exception must not reject the top-level await of every bus consumer.
+	try {
+		const { trySharedWorker } = await import('./detect');
+		// Vite needs the literal worker URL at the construction site.
+		const bridge = await trySharedWorker(
+			() =>
+				new SharedWorker(new URL('./worker.ts', import.meta.url), {
+					type: 'module',
+					name: 'oxi-bus'
+				})
+		);
+		if (bridge) return assign(bridge, 'SharedWorkerBridge');
+	} catch (err) {
+		busLog.info('Shared worker setup failed — falling back to per-tab bus', { err });
+	}
 
 	return assign(new PerTabMessageBusClient(), 'PerTabMessageBusClient');
 }

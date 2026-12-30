@@ -51,6 +51,42 @@ afterEach(() => {
 });
 
 describe('messageBus factory — opt-in via shared_worker_bus flag', () => {
+	// WebKit can reject the port even after construction succeeds. Rejecting
+	// this module's top-level await took the entire root layout down with it.
+	it('keeps the per-tab bus usable if the worker port cannot start', async () => {
+		getConfigMock.mockResolvedValue({ features: { shared_worker_bus: true } });
+		const close = vi.fn();
+		vi.stubGlobal(
+			'SharedWorker',
+			class {
+				port = {
+					start() {
+						throw new DOMException('Blocked by browser policy', 'SecurityError');
+					},
+					close
+				};
+			}
+		);
+		const mod = await import('./client.svelte');
+		expect(mod.messageBus.constructor.name).toBe('PerTabMessageBusClient');
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	// A missing optional worker chunk after a redeploy must not prevent a
+	// normal page from importing the client either.
+	it('falls back when the shared worker module fails to load', async () => {
+		getConfigMock.mockResolvedValue({ features: { shared_worker_bus: true } });
+		vi.doMock('./detect', () => {
+			throw new TypeError('Importing a module script failed');
+		});
+		try {
+			const mod = await import('./client.svelte');
+			expect(mod.messageBus.constructor.name).toBe('PerTabMessageBusClient');
+		} finally {
+			vi.doUnmock('./detect');
+		}
+	});
+
 	it('returns the per-tab client when /api/config says shared_worker_bus=false (opt-out)', async () => {
 		// Operator opted OUT — factory must stay per-tab regardless of
 		// browser capability. (`false` used to be the server default; it

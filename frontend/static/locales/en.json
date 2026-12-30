@@ -2270,6 +2270,8 @@
     "wrong_drop_zone_action": "Go to Files"
   },
   "error": {
+    "page_load": "Could not load the page files. Refresh to try again.",
+    "shell_load": "Could not load the workspace.",
     "not_found": {
       "title": "Head in the clouds",
       "body": "This little cloud drifted a bit too far. The page you asked for is nowhere to be found.",

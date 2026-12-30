@@ -4,13 +4,81 @@
  *  - loads translations for the resolved locale.
  */
 import { base } from '$app/paths';
+import type { HandleClientError } from '@sveltejs/kit';
 import log from 'loglevel';
 import { setSessionExpiredHandler } from '$lib/api/client';
-import { initI18n } from '$lib/i18n/index.svelte';
+import { initI18n, t } from '$lib/i18n/index.svelte';
 import { serverConfig } from '$lib/stores/serverConfig.svelte';
 import { session } from '$lib/stores/session.svelte';
 import { seedNonceFromCookie } from '$lib/auth/dpop-proof';
 import { registerServiceWorker } from '$lib/utils/swReady';
+import { appPath } from '$lib/utils/appPath';
+import { fetchAsset } from '$lib/utils/assets';
+
+// WebKit remembers a rejected module import for the lifetime of the document.
+// A client-side Go Home can hit the same rejection. Only retry when SvelteKit
+// reports an actual route failure, never on an optional preload by itself.
+const failedPreloads = new WeakSet<Error>();
+let retryingEntry = false;
+
+function failedModules() {
+	const prefix = `${location.origin}${base}/_app/immutable/`;
+	const links = document.querySelectorAll<HTMLLinkElement>(
+		'link[rel="modulepreload"][data-preload-failed]'
+	);
+	return new Set(
+		Array.from(links, (link) => link.href).filter(
+			(url) => url.startsWith(prefix) && url.endsWith('.js')
+		)
+	);
+}
+
+// A plain reload can reuse WebKit's failed module response. Re-fetch just
+// those static scripts before restarting the document, with a bounded wait.
+async function refreshModule(url: string) {
+	const response = await fetchAsset(url, {
+		cache: 'reload',
+		mode: 'same-origin',
+		redirect: 'error',
+		signal: AbortSignal.timeout(5000)
+	});
+	if (!response.ok) throw new Error(`Module request failed (${response.status})`);
+	await response.blob();
+}
+
+export const handleError: HandleClientError = async ({ error, event, status, message }) => {
+	log.error(error);
+	if (status !== 500 || !(error instanceof Error) || !failedPreloads.has(error)) {
+		return { message };
+	}
+	const path = appPath(location.pathname);
+	const entry = path === '/' || path === '/login';
+	if (
+		entry &&
+		!session.isAuthenticated &&
+		(event.route.id === '/' || event.route.id === '/login') &&
+		!event.url.searchParams.has('oidc_code') &&
+		(document.getElementById('app-splash') || path === '/')
+	) {
+		// A reload has its own navigation type, even with storage disabled.
+		// Unknown navigation types, history traversals and reloads never retry.
+		const [navigation] = performance.getEntriesByType(
+			'navigation'
+		) as PerformanceNavigationTiming[];
+		const modules = failedModules();
+		if (!retryingEntry && navigation?.type === 'navigate' && modules.size > 0) {
+			retryingEntry = true;
+			const current = location.href;
+			try {
+				await Promise.all(Array.from(modules, refreshModule));
+				if (location.href === current && !session.isAuthenticated) location.reload();
+			} catch (err) {
+				log.debug('Could not reload the login assets', err);
+			}
+		}
+	}
+	return { message: t('error.page_load', 'Could not load the page files. Refresh to try again.') };
+};
 
 // DevTools shortcut: expose a small `oxi.*` helper on window so users
 // can toggle log levels and knobs from the browser console without
@@ -113,6 +181,10 @@ declare global {
 
 export async function init(): Promise<void> {
 	if (typeof window !== 'undefined') {
+		window.addEventListener('vite:preloadError', (event) => {
+			if (event.payload instanceof Error) failedPreloads.add(event.payload);
+		});
+
 		// Register the DPoP service worker as the very first thing the client
 		// does. The root layout waits for `navigator.serviceWorker.ready` and
 		// reloads once when the page landed uncontrolled — register any later

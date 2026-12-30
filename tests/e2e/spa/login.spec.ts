@@ -26,6 +26,48 @@ test('login renders when browser storage and service workers are denied', async 
   await expect(page.getByTestId('login-form')).toBeVisible({ timeout: 15_000 });
 });
 
+// A SharedWorker policy error in the signed-in shell used to reject the
+// public root layout before the user could even enter their credentials.
+test('login does not initialize the authenticated message bus', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'SharedWorker', {
+      get() {
+        throw new DOMException('Blocked by browser policy', 'SecurityError');
+      },
+    });
+  });
+  // The signed-out root must redirect without briefly mounting /files.
+  for (const path of ['/login', '/']) {
+    await page.goto(path);
+    await expect(page.getByTestId('login-form')).toBeVisible({ timeout: 15_000 });
+    expect(await page.evaluate(() => '__oxi_bus_impl' in window)).toBe(false);
+  }
+});
+
+// A transient failure of the login module left WebKit on "500 / Go home".
+// The failed module must be fetched afresh before the single document retry.
+test('recovers a failed login module without clicking Go home', async ({ page }) => {
+  let failedUrl = '';
+  let refreshed = false;
+  await page.route('**/_app/immutable/nodes/*.js', async (route) => {
+    const request = route.request();
+    const url = request.url();
+    // Nodes 0 and 1 belong to the root layout and error page.
+    if (!failedUrl && !/\/nodes\/[01]\./.test(url)) {
+      failedUrl = url;
+      await route.fulfill({ status: 503, body: 'Unavailable', headers: { 'cache-control': 'no-store' } });
+      return;
+    }
+    if (url === failedUrl && request.resourceType() === 'fetch') refreshed = true;
+    await route.continue();
+  });
+
+  await page.goto('/login?redirect=%2Ffiles', { waitUntil: 'commit' });
+  await expect(page.getByTestId('login-form')).toBeVisible({ timeout: 15_000 });
+  expect(refreshed).toBe(true);
+  expect(new URL(page.url()).searchParams.get('redirect')).toBe('/files');
+});
+
 test('register a new account from the login page', async ({ page }) => {
   const u = uniq('reg');
   await page.goto('/login');

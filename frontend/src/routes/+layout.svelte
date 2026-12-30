@@ -6,9 +6,9 @@
 	import { page, updated } from '$app/state';
 	import { onMount } from 'svelte';
 	import '$lib/styles/app.css';
-	import AppShell from '$lib/components/AppShell.svelte';
 	import AppSplash from '$lib/components/AppSplash.svelte';
 	import DialogHost from '$lib/components/DialogHost.svelte';
+	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Toaster from '$lib/components/Toaster.svelte';
 	import { isLogoutInProgress, setPasswordChangeRequiredHandler } from '$lib/api/client';
 	import { onSessionCleared } from '$lib/auth/session-broadcast';
@@ -152,7 +152,7 @@
 			// — bad URL, CSP block, quota). Cleared once `controller` is
 			// set so a LATER force-refresh in the same session can also
 			// self-heal (one reload per uncontrolled-landing).
-			if (ready && needsWorkerReload()) {
+			if (ready && !page.error && needsWorkerReload()) {
 				location.reload();
 				return;
 			}
@@ -301,12 +301,24 @@
 {#if isPublic(appPath(page.url.pathname))}
 	{@render children()}
 {:else if ready && session.isAuthenticated}
-	<AppShell {children} />
-{:else if ready}
-	{@render children()}
+	<!-- The authenticated shell imports the realtime bus and file manager.
+	     A failed import there used to take down even the public login page. -->
+	{#await import('$lib/components/AppShell.svelte')}
+		<AppSplash testid="app-boot-loader" />
+	{:then { default: AppShell }}
+		<AppShell {children} />
+	{:catch}
+		<EmptyState error title={t('error.shell_load', 'Could not load the workspace.')}>
+			<button type="button" class="btn btn-primary" onclick={() => location.reload()}>
+				{t('common.retry', 'Try Again')}
+			</button>
+		</EmptyState>
+	{/await}
 {:else}
 	<!--
-		Session probe still in flight on a protected route. This picks up
+		Keep protected children unmounted until authenticated. Otherwise
+		the root page races the login redirect by navigating to /files.
+		During the session probe and redirect this picks up
 		exactly where `app.html`'s `#app-splash` left off — `onMount`
 		removes that one as soon as the app is mounted, which on a slow
 		network is well before the session resolves.

@@ -54,7 +54,9 @@ const dist = (name) => fileURLToPath(new URL(`../../static-dist/${name}`, import
 
 // ── shell ────────────────────────────────────────────────────────────────
 const shellPath = dist('index.html');
-let shell = readFileSync(shellPath, 'utf-8');
+// HTML parsing normalizes Windows line endings before enforcing script-src.
+// Use those same bytes for the CSP hashes and the emitted document.
+let shell = readFileSync(shellPath, 'utf-8').replace(/\r\n?/g, '\n');
 
 // The <base> tag is the one URL that must stay root-absolute: it is the anchor
 // everything else is relative to, and the server rewrites it per deployment.
@@ -113,6 +115,27 @@ if (!shell.includes(baseScript)) {
 	process.exit(1);
 }
 
+// Record failed module links before the first preload. A listener installed
+// after the stylesheets (or by hooks.client.ts) misses early failures in WebKit.
+// Keep it inside the CSP and include it in the hash calculation below.
+const watchModules = `<script>
+document.addEventListener('error', ({target}) => {
+	if (target instanceof HTMLLinkElement && target.rel === 'modulepreload') {
+		target.dataset.preloadFailed = 'true';
+	}
+}, true);
+</script>`;
+shell = shell.replace(
+	/<meta http-equiv="content-security-policy"[^>]*>/i,
+	`$&\n\t\t${watchModules}`
+);
+if (
+	!shell.includes(watchModules) ||
+	shell.indexOf(watchModules) > shell.indexOf('rel="modulepreload"')
+) {
+	throw new Error('portable-shell: expected the CSP and error listener before module preloads');
+}
+
 // Recompute the CSP hash list from the finished document. SvelteKit hashed the
 // bootstrap at build time, and the rewrites above changed its body — appending
 // only the new script's hash would leave that stale hash in place and the
@@ -143,6 +166,11 @@ if (shell === cspBefore) {
 // Self-check: every inline script the shell ships must be allowed by the
 // policy it ships with, or the SPA boots into a blank page behind the splash.
 for (const [, body] of withoutComments(shell).matchAll(INLINE_SCRIPT)) {
+	// A hash of a raw CRLF theme script used to pass this self-check but
+	// fail in WebKit after the browser normalized the script to LF.
+	if (body.includes('\r')) {
+		throw new Error('portable-shell: inline script contains unnormalized line endings');
+	}
 	const hash = createHash('sha256').update(body, 'utf-8').digest('base64');
 	if (!shell.includes(`'sha256-${hash}'`)) {
 		console.error(`portable-shell: inline script not covered by the CSP meta (sha256-${hash})`);

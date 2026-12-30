@@ -13,9 +13,8 @@
 //      version. Handshake success is the only proof shared mode
 //      works; all three signals must agree.
 //
-// On any failure we return `null`; the caller (`client.svelte.ts`'s
-// factory in Gate 2b) uses that to fall back to the per-tab client.
-// The fallback is silent to consumers.
+// The factory in client.svelte.ts falls back to the per-tab client on
+// either a null result or an exception during import or initialization.
 //
 // Companion:
 //   * `shared-worker-bridge.svelte.ts` — what we construct on success.
@@ -30,8 +29,7 @@ const busLog = log.getLogger('oxi:message-bus');
 const HANDSHAKE_TIMEOUT_MS = 1_000;
 
 /**
- * Try to spin up a SharedWorker-backed bridge. Returns `null` if ANY
- * step fails — the caller falls back to the per-tab client.
+ * Return a bridge only after the worker acknowledges this tab.
  *
  * `workerFactory` constructs the SharedWorker. The caller supplies
  * the function (rather than a URL string) because Vite only
@@ -78,31 +76,34 @@ export async function trySharedWorker(
 	// (3) Handshake. Build the bridge, race its handshake against a 1-
 	// second deadline. The bridge's constructor fires `hello`; the
 	// worker's response is what resolves `whenHandshakeComplete()`.
-	const bridge = new SharedWorkerBridge(worker.port);
-	const handshake = bridge.whenHandshakeComplete();
-
-	const timeout = new Promise<'timeout'>((resolve) =>
-		setTimeout(() => resolve('timeout'), HANDSHAKE_TIMEOUT_MS)
-	);
-	const outcome = await Promise.race([handshake.then(() => 'ok' as const), timeout]);
-	if (outcome === 'timeout') {
+	const port = worker.port;
+	let bridge: SharedWorkerBridge | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let connected = false;
+	try {
+		bridge = new SharedWorkerBridge(port);
+		const timeout = new Promise<false>((resolve) => {
+			timer = setTimeout(() => resolve(false), HANDSHAKE_TIMEOUT_MS);
+		});
+		connected = await Promise.race([bridge.whenHandshakeComplete().then(() => true), timeout]);
+		if (connected) {
+			busLog.info('SharedWorker handshake complete — shared bus is live', {
+				workerVersion: bridge.workerVersion
+			});
+			return bridge;
+		}
 		busLog.info('SharedWorker handshake timed out — falling back to per-tab bus', {
 			reason: 'handshake_timeout',
 			timeoutMs: HANDSHAKE_TIMEOUT_MS,
 			scriptLoadErrored
 		});
-		// Best-effort cleanup. The bridge's close() tears down pending
-		// state so we don't leak the port.
-		try {
-			bridge.close();
-		} catch {
-			// Already dead; nothing to do.
-		}
 		return null;
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+		// A blocked port.start() throws before the bridge is assigned.
+		if (!connected) {
+			if (bridge) bridge.close();
+			else port.close();
+		}
 	}
-
-	busLog.info('SharedWorker handshake complete — shared bus is live', {
-		workerVersion: bridge.workerVersion
-	});
-	return bridge;
 }
