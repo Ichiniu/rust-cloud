@@ -106,7 +106,7 @@ impl Args {
 }
 
 fn print_help() {
-    println!("load-seed — bulk-seed OxiCloud for k6 load tests");
+    println!("load-seed — bulk-seed MyDrive for k6 load tests");
     println!();
     println!("Reads DATABASE_URL from env. Inserts users, folders, files, groups, grants.");
     println!("Writes a JSON manifest the k6 scenarios consume.");

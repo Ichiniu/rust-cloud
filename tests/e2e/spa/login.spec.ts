@@ -8,6 +8,19 @@ function uniq(p: string): string {
   return `${p}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 }
 
+// A centred panel in the fixed-height app shell used to clip both ends of
+// the registration form when the keyboard left very little vertical space.
+test('the first field and submit button stay reachable on a short phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 400 });
+  await page.goto('/login');
+  await page.getByTestId('login-to-register-btn').click();
+  for (const id of ['login-register-submit-btn', 'login-register-email-input']) {
+    const control = page.getByTestId(id);
+    await control.scrollIntoViewIfNeeded();
+    await expect(control).toBeInViewport({ ratio: 1 });
+  }
+});
+
 // Restricted WebKit contexts can reject the property access itself before
 // the first route has loaded, leaving the user on the framework error page.
 test('login renders when browser storage and service workers are denied', async ({ page }) => {

@@ -494,7 +494,7 @@
 			case 'email_mismatch':
 				return t(
 					'profile.sso_link_error_email_mismatch',
-					"The email from your SSO provider doesn't match your OxiCloud account email."
+					"The email from your SSO provider doesn't match your MyDrive account email."
 				);
 			case 'email_not_provided':
 				return t(
@@ -504,7 +504,7 @@
 			case 'already_linked_elsewhere':
 				return t(
 					'profile.sso_link_error_already_linked_elsewhere',
-					'This SSO identity is already linked to a different OxiCloud account.'
+					'This SSO identity is already linked to a different MyDrive account.'
 				);
 			case 'already_linked':
 				return t(
@@ -574,7 +574,7 @@
 	}
 </script>
 
-<svelte:head><title>{t('nav.profile', 'Profile')} · OxiCloud</title></svelte:head>
+<svelte:head><title>{t('nav.profile', 'Profile')} · MyDrive</title></svelte:head>
 
 <div class="profile" class:profile--mandatory={mandatoryMode}>
 	<h1>{t('nav.profile', 'Profile')}</h1>

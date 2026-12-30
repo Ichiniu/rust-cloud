@@ -5741,7 +5741,7 @@ impl AuthApplicationService {
                 reason = "email_mismatch",
                 oxicloud_email_normalized = %normalize_email_for_link(user.email()),
                 idp_email_normalized = %normalize_email_for_link(idp_email),
-                "🔗 link refused — IdP email doesn't match OxiCloud user email",
+                "🔗 link refused — IdP email doesn't match MyDrive user email",
             );
             return Ok(OidcCallbackResult::LinkRefused {
                 reason: "email_mismatch",
@@ -5805,7 +5805,7 @@ impl AuthApplicationService {
                 user_id = %user_id,
                 other_user_id = %other.id(),
                 reason = "already_linked_elsewhere",
-                "🔗 link refused — this OIDC identity is already linked to a different OxiCloud user",
+                "🔗 link refused — this OIDC identity is already linked to a different MyDrive user",
             );
             return Ok(OidcCallbackResult::LinkRefused {
                 reason: "already_linked_elsewhere",

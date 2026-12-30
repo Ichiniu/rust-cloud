@@ -1422,7 +1422,7 @@
 	/** Name for a server-zipped multi-item archive (matches the legacy format). */
 	function batchZipName(): string {
 		const stamp = new Date().toISOString().replace('T', ' ').replace(/\..*/, '').replace(/:/g, '-');
-		return `oxicloud ${stamp}.zip`;
+		return `MyDrive ${stamp}.zip`;
 	}
 
 	async function batchDownload() {
@@ -2782,7 +2782,7 @@
 	});
 </script>
 
-<svelte:head><title>{t('nav.files', 'Files')} · OxiCloud</title></svelte:head>
+<svelte:head><title>{t('nav.files', 'Files')} · MyDrive</title></svelte:head>
 
 <svelte:window
 	onkeydown={onKeydown}

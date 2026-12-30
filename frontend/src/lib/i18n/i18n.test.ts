@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
+	SUPPORTED_LOCALES,
 	getNestedValue,
 	interpolate,
 	resolveBrowserLocale,
@@ -7,6 +9,17 @@ import {
 	t,
 	i18n
 } from './index.svelte';
+
+// The login title loads from the active locale, independently of the installed app name.
+it('keeps the installed app and every translated title in sync', () => {
+	const manifest = JSON.parse(readFileSync('static/manifest.webmanifest', 'utf8'));
+	expect(manifest).toMatchObject({ name: 'MyDrive', short_name: 'MyDrive' });
+	for (const locale of SUPPORTED_LOCALES) {
+		const messages = readFileSync(`static/locales/${locale}.json`, 'utf8');
+		expect(getNestedValue(JSON.parse(messages), 'app.title'), locale).toBe(manifest.name);
+		expect(messages, locale).not.toContain('OxiCloud');
+	}
+});
 
 describe('resolveBrowserLocale', () => {
 	it('matches an exact full tag', () => {

@@ -41,7 +41,7 @@
 					/>
 				</svg>
 			</div>
-			<h2 id="about-modal-title" class="about-modal__title">OxiCloud</h2>
+			<h2 id="about-modal-title" class="about-modal__title">MyDrive</h2>
 			<div class="about-modal__version">{appVersion || 'v…'}</div>
 			<p class="about-modal__desc">
 				{t(

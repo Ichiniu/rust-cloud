@@ -75,7 +75,7 @@ mod tests {
             hits.is_empty(),
             "Cargo.toml enables one or more forbidden TLS feature flags: {hits:?}. \
              Each of these silently reintroduces bundled Mozilla roots \
-             (webpki-roots) as a trust source. OxiCloud's posture requires the \
+             (webpki-roots) as a trust source. MyDrive's posture requires the \
              OS native cert store ONLY — see src/AGENTS.md § 'Outbound TLS and \
              trust store' for the per-crate rules + docs/config/deployment.md \
              § 'Outbound TLS and Trust Store' for the operator-facing contract. \

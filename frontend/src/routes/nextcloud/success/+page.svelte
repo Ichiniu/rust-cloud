@@ -19,8 +19,7 @@
 	});
 </script>
 
-<svelte:head><title>{t('nextcloud.success_title', 'Access granted')} · OxiCloud</title></svelte:head
->
+<svelte:head><title>{t('nextcloud.success_title', 'Access granted')} · MyDrive</title></svelte:head>
 
 <main class="nc-status">
 	<Icon name="check" class="nc-status__icon nc-status__icon--ok" />

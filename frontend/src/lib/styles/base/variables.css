@@ -41,6 +41,21 @@
     --grid-card-min: 200px; /* min width of a grid card (tightens on phones) */
     --mobile-nav-height: 60px; /* fixed bottom bar, phones only */
 
+    /* Glass materials use the active theme's surfaces and accent. Only
+       floating controls and small panels need a live backdrop filter. */
+    --glass-blur: blur(24px) saturate(155%);
+    --glass-rim: light-dark(#ffffffbf, #ffffff30);
+    --glass-shine: inset 0 1px 0 light-dark(#ffffffdb, #ffffff29);
+    --glass-panel: color-mix(in srgb, var(--color-bg-surface) 68%, transparent);
+    --glass-menu: color-mix(in srgb, var(--color-bg-surface) 93%, transparent);
+    --glass-field: light-dark(#ffffffa8, #0004);
+    --glass-shade: light-dark(#ffffff00, #02181199);
+    --glass-shadow: var(--glass-shine), 0 12px 44px light-dark(#08392917, #0005), 0 2px 6px var(--color-shadow-xs);
+    --glass-button-shadow: inset 0 1px 1px #ffffff52, 0 3px 9px var(--color-accent-ring-strong);
+    --glass-radius: var(--space-7);
+    --glass-white: #fff;
+    --glass-folder: linear-gradient(170deg, #96ffe1, #26db9e 45%, #0cbb87 86%, #06a48a);
+
     /* ── Spacing — 4px grid ────────────────────────────────────── */
     /* Direct steps are multiples of 4; half-steps (0-5/1-5/2-5/3-5)
      * cover the high-frequency 2/6/10/14px raw values found in audit. */
@@ -193,6 +208,18 @@ html[data-density="compact"] {
     --density-row-px: var(--space-2-5); /* 10px */
     --density-gap: var(--space-2);
     --density-control-h: 32px;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    html:root {
+        --glass-blur: none;
+        --glass-rim: var(--color-border-medium);
+        --glass-panel: var(--color-bg-surface);
+        --glass-menu: var(--color-bg-surface);
+        --glass-field: var(--color-bg-input);
+        --glass-shade: var(--color-bg-page);
+        --glass-shadow: none;
+    }
 }
 
 /* High-contrast border ramp (prefers-contrast: more). Lives here in the token

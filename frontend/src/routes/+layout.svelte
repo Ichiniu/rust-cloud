@@ -6,6 +6,9 @@
 	import { page, updated } from '$app/state';
 	import { onMount } from 'svelte';
 	import '$lib/styles/app.css';
+	// The theme store syncs the browser bar with the resolved CSS color.
+	// Public routes never load the account menu that otherwise starts it.
+	import '$lib/stores/theme.svelte';
 	import AppSplash from '$lib/components/AppSplash.svelte';
 	import DialogHost from '$lib/components/DialogHost.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';

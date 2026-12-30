@@ -489,7 +489,7 @@ export type BackendCacheInfoDto = {
  *
  * One variant per operation shape. The admin API's `External`
  * variant covers operator-driven quiesce (restic / borg / filesystem
- * snapshot) — anything OxiCloud itself doesn't know how to perform.
+ * snapshot) — anything MyDrive itself doesn't know how to perform.
  *
  * Serialized as JSON into
  * `admin_settings.storage.backend_write_lock_holder` for restart
@@ -947,7 +947,7 @@ export type CreateFolderDto = {
  * Strictly role-keyed since the cleanup PR: callers send exactly one
  * role; the engine writes a single row in `storage.role_grants`. The
  * historical per-permission shape (`permissions: [...]`) was dropped —
- * the OxiCloud UI is the only known caller and it already sends `role`.
+ * the MyDrive UI is the only known caller and it already sends `role`.
  */
 export type CreateGrantDto = {
     /**
@@ -2038,7 +2038,7 @@ export type DriveDto = {
     };
     /**
      * Storage cap in bytes. `None` means "no quota" (admin override /
-     * future system drives). Mutation is OxiCloud-admin only — drive
+     * future system drives). Mutation is MyDrive-admin only — drive
      * owners cannot self-grant capacity.
      */
     quota_bytes?: number | null;
@@ -2118,7 +2118,7 @@ export type DrivePolicies = {
     forbid_external_sharing?: boolean;
     /**
      * Locks the Owner-role membership set: no owner can be added,
-     * removed, or demoted by another owner — only OxiCloud admin can
+     * removed, or demoted by another owner — only MyDrive admin can
      * change the Owner roster. Editor / Viewer mutations by remaining
      * owners are unaffected. Personal drives are already
      * single-owner-immutable via `refuse_if_personal`, so this policy
@@ -3841,7 +3841,7 @@ export type NotifyOutcomeSetDto = {
  *
  * `error` here is a **lowercase_snake OAuth error code** (e.g.
  * `invalid_request`, `invalid_token`, `unsupported_token_type`), NOT
- * the OxiCloud machine `error_type` discriminator used elsewhere.
+ * the MyDrive machine `error_type` discriminator used elsewhere.
  * Specifically distinct from `ApiErrorBody.error_type`: an IdP sees
  * `invalid_request` and knows it must retry/resign; our SPA sees
  * `error_type: InvalidInput` and shows a localised message. Different
@@ -3872,7 +3872,7 @@ export type OAuthErrorResponse = {
 
 /**
  * OIDC / SSO block within [`AuthDto`]. Carries the enablement
- * flag plus a list of configured providers. Today OxiCloud
+ * flag plus a list of configured providers. Today MyDrive
  * supports one OIDC provider per deployment, so `providers` is
  * either a one-element list or empty — but the array shape is
  * future-proof for the planned multi-provider work (one deployment
@@ -4371,7 +4371,7 @@ export type PhotoKind = 'all' | 'photo' | 'video';
  * `storage.files.media_sort_date` column, so uploads without EXIF
  * fall back to when their content last changed rather than sinking
  * to NULL.
- * - `CreatedAt` — "when did this file ARRIVE in OxiCloud". Pure
+ * - `CreatedAt` — "when did this file ARRIVE in MyDrive". Pure
  * `storage.files.created_at`; EXIF capture date ignored. Useful
  * for the operator-style "recently uploaded" view.
  * - `ModifiedAt` (`modified_at` on the wire) — "when did this file's
@@ -4834,7 +4834,7 @@ export type RestoreFromTrashRequest = {
  *
  * The historical `"admin"` alias for `Owner` (used during the D-Prep
  * dual-write window for cached clients) has been retired in the cleanup
- * PR — the OxiCloud UI emits `"owner"` exclusively. Stragglers receive
+ * PR — the MyDrive UI emits `"owner"` exclusively. Stragglers receive
  * a 422 on POST/PUT, which surfaces the upgrade cleanly.
  */
 export type RoleDto = 'viewer' | 'commenter' | 'contributor' | 'editor' | 'owner';
@@ -11636,7 +11636,7 @@ export type UpdateDrivePoliciesData = {
 
 export type UpdateDrivePoliciesErrors = {
     /**
-     * Drive not found OR caller is not OxiCloud admin
+     * Drive not found OR caller is not MyDrive admin
      */
     404: ApiErrorBody;
 };
@@ -11672,7 +11672,7 @@ export type UpdateDriveQuotaErrors = {
      */
     400: ApiErrorBody;
     /**
-     * Drive not found OR caller is not OxiCloud admin
+     * Drive not found OR caller is not MyDrive admin
      */
     404: ApiErrorBody;
 };

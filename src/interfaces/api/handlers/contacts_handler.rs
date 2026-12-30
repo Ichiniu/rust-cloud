@@ -30,7 +30,7 @@ const SYSTEM_BOOK_ID: &str = "system";
 pub struct ContactsApiState {
     pub contact_service: Arc<ContactService>,
     pub auth_service: Option<Arc<AuthApplicationService>>,
-    /// When false, the virtual "system" address book (OxiCloud users) is hidden.
+    /// When false, the virtual "system" address book (MyDrive users) is hidden.
     pub expose_system_users: bool,
 }
 
@@ -184,7 +184,7 @@ fn if_match_passes(if_match: Option<&str>, stored_etag: &str) -> bool {
     }
 }
 
-/// Map a `PublicUserDto` to a `ContactDto` so OxiCloud users appear as contacts
+/// Map a `PublicUserDto` to a `ContactDto` so MyDrive users appear as contacts
 /// inside the virtual system address book.
 ///
 /// `given_name`/`family_name` come from OIDC standard claims at JIT
@@ -220,7 +220,7 @@ fn user_to_contact(user: PublicUserDto) -> ContactDto {
         }],
         phone: vec![],
         address: vec![],
-        organization: Some("OxiCloud".to_string()),
+        organization: Some("MyDrive".to_string()),
         title: None,
         notes: None,
         photo_url: user.image.clone(),
@@ -246,7 +246,7 @@ fn user_to_contact(user: PublicUserDto) -> ContactDto {
 // ── Address books ─────────────────────────────────────────────────────────────
 
 /// List all address books accessible to the current user (owned + shared),
-/// plus the virtual read-only system book listing all OxiCloud users.
+/// plus the virtual read-only system book listing all MyDrive users.
 #[utoipa::path(
     get,
     path = "/api/address-books",
@@ -314,9 +314,9 @@ pub async fn list_address_books(
                 let now = Utc::now();
                 response.push(AddressBookResponse {
                     id: SYSTEM_BOOK_ID.to_string(),
-                    name: "OxiCloud Users".to_string(),
+                    name: "MyDrive Users".to_string(),
                     owner_id: "system".to_string(),
-                    description: Some("All users registered on this OxiCloud instance".to_string()),
+                    description: Some("All users registered on this MyDrive instance".to_string()),
                     color: None,
                     is_readonly: true,
                     is_system: true,
@@ -472,7 +472,7 @@ pub async fn delete_address_book(
 // ── Contacts ──────────────────────────────────────────────────────────────────
 
 /// List contacts in an address book.
-/// `book_id = "system"` returns all OxiCloud users (excluding the caller).
+/// `book_id = "system"` returns all MyDrive users (excluding the caller).
 #[utoipa::path(
     get,
     path = "/api/address-books/{book_id}/contacts",
@@ -545,7 +545,7 @@ pub async fn list_contacts(
                 (StatusCode::OK, Json(contacts)).into_response()
             }
             Err(err) => {
-                error!("Error listing OxiCloud users: {}", err);
+                error!("Error listing MyDrive users: {}", err);
                 domain_err_to_response(err)
             }
         }
@@ -635,7 +635,7 @@ pub async fn create_contact(
 }
 
 /// Get a single contact. Returns an `ETag` header for optimistic concurrency.
-/// `book_id = "system"` looks up an OxiCloud user by UUID.
+/// `book_id = "system"` looks up a MyDrive user by UUID.
 #[utoipa::path(
     get,
     path = "/api/address-books/{book_id}/contacts/{contact_id}",
@@ -679,7 +679,7 @@ pub async fn get_contact(
                 with_etag((StatusCode::OK, Json(contact)).into_response(), &etag)
             }
             Err(err) => {
-                error!("Error fetching OxiCloud user {}: {}", contact_id, err);
+                error!("Error fetching MyDrive user {}: {}", contact_id, err);
                 domain_err_to_response(err)
             }
         }

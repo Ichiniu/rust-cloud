@@ -15,6 +15,16 @@ test.beforeEach(async ({ page }) => {
   }
 });
 
+// At 320px the add button could wrap to the far right, placing the
+// upload choices outside the scrollport. Check the actual menu edges.
+test('the upload menu fits a narrow phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 620 });
+  await page.goto('/files');
+  await page.getByTestId('files-add-btn').click();
+  const menu = page.getByTestId('files-add-menu');
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
 test('global search box shows suggestions and submits', async ({ page }) => {
   await page.goto('/files');
   await expect(page.getByTestId('appshell-logo-link')).toBeVisible({ timeout: 15_000 });

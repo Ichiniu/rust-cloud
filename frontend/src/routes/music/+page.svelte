@@ -374,7 +374,7 @@
 	onMount(loadPlaylists);
 </script>
 
-<svelte:head><title>{t('nav.music', 'Music')} · OxiCloud</title></svelte:head>
+<svelte:head><title>{t('nav.music', 'Music')} · MyDrive</title></svelte:head>
 
 <div class="music-container active">
 	{#if error}

@@ -162,7 +162,7 @@ fn parse_subject(kind: SubjectTypeDto, id: Uuid) -> Subject {
     responses(
         (status = 201, description = "Drive created", body = DriveDto),
         (status = 400, description = "Empty name, empty owner group, or invalid input", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Caller is not an OxiCloud admin", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "Caller is not a MyDrive admin", body = crate::interfaces::errors::ApiErrorBody),
         (status = 501, description = "kind=personal not yet implemented", body = crate::interfaces::errors::ApiErrorBody),
     ),
     security(("bearerAuth" = [])),
@@ -446,7 +446,7 @@ where
     serde::Deserialize::deserialize(deserializer).map(Some)
 }
 
-/// `PATCH /api/drives/{id}/policies` — **OxiCloud-admin only** policy
+/// `PATCH /api/drives/{id}/policies` — **MyDrive-admin only** policy
 /// update (D5).
 ///
 /// Policies were originally owner-mutable, but that made them
@@ -472,7 +472,7 @@ where
     request_body = UpdateDrivePoliciesDto,
     responses(
         (status = 200, body = Object, description = "Policies merged"),
-        (status = 404, description = "Drive not found OR caller is not OxiCloud admin", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "Drive not found OR caller is not MyDrive admin", body = crate::interfaces::errors::ApiErrorBody),
     ),
     security(("bearerAuth" = [])),
     tag = "drives"
@@ -493,7 +493,7 @@ pub async fn update_drive_policies(
             reason = "not_admin",
             caller_id = %auth_user.id,
             drive_id = %drive_id,
-            "👮🏻‍♂️ policy mutation refused: caller is not OxiCloud admin",
+            "👮🏻‍♂️ policy mutation refused: caller is not MyDrive admin",
         );
         return AppError::not_found(format!("Drive {drive_id} not found")).into_response();
     }
@@ -584,7 +584,7 @@ pub struct UpdateDriveQuotaDto {
     pub quota_bytes: Option<i64>,
 }
 
-/// `PATCH /api/drives/{id}/quota` — **OxiCloud-admin only** storage-cap
+/// `PATCH /api/drives/{id}/quota` — **MyDrive-admin only** storage-cap
 /// mutation for **shared** drives (D4).
 ///
 /// Personal drives are refused with `400 InvalidInput` — their
@@ -624,7 +624,7 @@ pub struct UpdateDriveQuotaDto {
     responses(
         (status = 200, body = Object, description = "Quota updated"),
         (status = 400, description = "Personal drive — quota is envelope-managed via the owner user", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 404, description = "Drive not found OR caller is not OxiCloud admin", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "Drive not found OR caller is not MyDrive admin", body = crate::interfaces::errors::ApiErrorBody),
     ),
     security(("bearerAuth" = [])),
     tag = "drives"
@@ -647,7 +647,7 @@ pub async fn update_drive_quota(
             reason = "not_admin",
             caller_id = %auth_user.id,
             drive_id = %drive_id,
-            "👮🏻‍♂️ quota mutation refused: caller is not OxiCloud admin",
+            "👮🏻‍♂️ quota mutation refused: caller is not MyDrive admin",
         );
         return AppError::not_found(format!("Drive {drive_id} not found")).into_response();
     }

@@ -129,7 +129,7 @@ async fn build_app_state_with_boot_retry(
                      configuration one: check that the backend host resolves and is routable \
                      from this container, that any S3/Azure endpoint is correct and reachable, \
                      and that a dependent service (network, VPN, object store) finishes starting \
-                     before OxiCloud. If storage genuinely starts slower than this, raise the \
+                     before MyDrive. If storage genuinely starts slower than this, raise the \
                      boot budget rather than restarting in a loop.",
                     BOOT_STORAGE_RETRY_BUDGET.as_secs(),
                 );
@@ -282,7 +282,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--version" | "-V" => {
                 println!(
-                    "OxiCloud v{} (branch={} commit={})",
+                    "MyDrive v{} (branch={} commit={})",
                     env!("OXICLOUD_VERSION"),
                     env!("GIT_BRANCH"),
                     env!("GIT_HASH"),
@@ -387,7 +387,7 @@ fn load_config_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 /// listing all 80+ env knobs here would rot every release.
 fn print_help() {
     println!(
-        "OxiCloud v{} (branch={} commit={})",
+        "MyDrive v{} (branch={} commit={})",
         env!("OXICLOUD_VERSION"),
         env!("GIT_BRANCH"),
         env!("GIT_HASH"),
@@ -642,7 +642,7 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
     oxicloud::interfaces::middleware::trusted_proxy::log_config();
 
     tracing::info!(
-        "OxiCloud v{} | branch={} commit={}",
+        "MyDrive v{} | branch={} commit={}",
         env!("OXICLOUD_VERSION"),
         env!("GIT_BRANCH"),
         env!("GIT_HASH")
@@ -862,7 +862,7 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
                 tracing::warn!(
                     "OXICLOUD_WOPI_BASE_URL is set without OXICLOUD_WOPI_PUBLIC_BASE_URL — \
                      the browser will open the WOPI host page on the callback URL ({wopi_base_url}). \
-                     If that address is internal, set OXICLOUD_WOPI_PUBLIC_BASE_URL to OxiCloud's \
+                     If that address is internal, set OXICLOUD_WOPI_PUBLIC_BASE_URL to MyDrive's \
                      public URL."
                 );
             }
@@ -1564,7 +1564,7 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
         );
     }
 
-    tracing::info!("Starting OxiCloud server on http://{}", addr);
+    tracing::info!("Starting MyDrive server on http://{}", addr);
 
     // Opt-in Prometheus `/metrics` exporter on a separate listener.
     // Installs the recorder BEFORE the main listener starts serving so

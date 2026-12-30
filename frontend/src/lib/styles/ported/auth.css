@@ -1,5 +1,5 @@
 /* ============================================================
-   Auth styles for OxiCloud — design tokens from variables.css
+   Auth styles for MyDrive — design tokens from variables.css
    ============================================================ */
 
 .auth-container {
@@ -621,8 +621,8 @@
    the glyph alpha comes from the data-URI, the colour from a token.
    ============================================================ */
 
-/* — Brand wordmark: the ownable "Oxi" accent lockup (DESIGN-SYSTEM §3) — */
-.brand-oxi {
+/* — Accent the first half of the sign-in wordmark. */
+.brand-prefix {
     background: var(--color-accent-gradient);
     -webkit-background-clip: text;
     background-clip: text;

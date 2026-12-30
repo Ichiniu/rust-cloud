@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 110">
+  <defs>
+    <linearGradient id="body" x2=".75" y2=".95">
+      <stop stop-color="#d1ffe6"/>
+      <stop offset=".32" stop-color="#6ff5a0"/>
+      <stop offset=".68" stop-color="#0cb977"/>
+      <stop offset="1" stop-color="#03939f"/>
+    </linearGradient>
+    <radialGradient id="blue" cx=".85" cy=".12" r=".85">
+      <stop stop-color="#cdffff"/>
+      <stop offset=".49" stop-color="#53ebeb"/>
+      <stop offset="1" stop-color="#08c6c8" stop-opacity=".22"/>
+    </radialGradient>
+    <linearGradient id="green" x1=".28" y1=".07" x2=".65" y2=".94">
+      <stop stop-color="#d2ff94"/>
+      <stop offset=".4" stop-color="#70f799"/>
+      <stop offset="1" stop-color="#00dc98" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".2" y2="1">
+      <stop stop-color="white"/>
+      <stop offset=".62" stop-color="#c3fff5" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#00886b" stop-opacity=".44"/>
+    </linearGradient>
+    <path id="outline" d="M37 102a32 32 0 1 1 0-64 45 45 0 0 1 88-1 32.55 32.55 0 0 1-2 65Z"/>
+    <clipPath id="cloud"><use href="#outline"/></clipPath>
+  </defs>
+  <use href="#outline" fill="url(#body)"/>
+  <g clip-path="url(#cloud)">
+    <path d="M12 108C98 108 81 17 150 37L170 112Z" fill="url(#blue)" stroke="url(#edge)"/>
+    <path d="M-9 44C63 8 85 104 147 100L10 115Z" fill="url(#green)" stroke="url(#edge)"/>
+  </g>
+  <use href="#outline" stroke="url(#edge)" stroke-width="2" fill="none"/>
+</svg>

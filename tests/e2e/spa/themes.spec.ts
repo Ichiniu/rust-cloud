@@ -335,15 +335,23 @@ test('default colors remain usable when the theme request fails', async ({ page 
   await page.route('**/themes/active.css', route => route.abort());
   await page.goto('/login');
   await expect(page.locator('body')).toBeVisible();
-  const accent = await page.evaluate(() => {
-    const probe = document.createElement('div');
-    probe.style.color = 'var(--color-accent)';
-    document.body.append(probe);
-    const color = getComputedStyle(probe).color;
-    probe.remove();
-    return color;
-  });
-  expect(accent).toBe('rgb(255, 94, 58)');
+  // The bundled green accent must resolve even without the operator CSS.
+  // Light and dark modes now pair different greens with white and black text.
+  for (const mode of colorModes) {
+    const colors = await page.evaluate((scheme) => {
+      document.documentElement.setAttribute('data-color-scheme', scheme);
+      const probe = document.createElement('div');
+      probe.style.backgroundColor = 'var(--color-accent)';
+      probe.style.color = 'var(--color-on-accent)';
+      document.body.append(probe);
+      const { backgroundColor, color } = getComputedStyle(probe);
+      probe.remove();
+      return [backgroundColor, color];
+    }, mode);
+    expect(colors).toEqual(mode === 'light'
+      ? ['rgb(0, 121, 73)', 'rgb(255, 255, 255)']
+      : ['rgb(66, 223, 150)', 'rgb(0, 0, 0)']);
+  }
 });
 
 test('menu gradient is a usable background in both color schemes', async ({ page }) => {

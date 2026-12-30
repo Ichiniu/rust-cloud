@@ -1155,11 +1155,11 @@
 				class="nav-item nav-item--back"
 				href={resolve('/files')}
 				data-testid="appshell-nav-admin-back-link"
-				title={sidebarCollapsed ? t('nav.back_to_app', 'Back to OxiCloud') : undefined}
+				title={sidebarCollapsed ? t('nav.back_to_app', 'Back to MyDrive') : undefined}
 				onclick={() => (sidebarOpen = false)}
 			>
 				<Icon name="arrow-left" />
-				<span>{t('nav.back_to_app', 'Back to OxiCloud')}</span>
+				<span>{t('nav.back_to_app', 'Back to MyDrive')}</span>
 			</a>
 		{/if}
 		<!--
@@ -1213,14 +1213,14 @@
 
 	{#if page.url.pathname.startsWith('/admin') && serverConfig.loaded && serverConfig.version}
 		<!-- Admin context: swap the user's personal-quota widget for
-		     the OxiCloud version. Storage usage of the admin's own
+		     the MyDrive version. Storage usage of the admin's own
 		     account is the least useful signal while auditing the
 		     whole system; build provenance is the most useful. Same
 		     container class + spacing so the sidebar footer footprint
 		     doesn't jump between routes. -->
 		<div class="storage-container storage-container--version">
 			<div class="storage-title">
-				<Icon name="tag" /> <span>{t('sidebar.oxicloud_version', 'OxiCloud')}</span>
+				<Icon name="tag" /> <span>{t('sidebar.oxicloud_version', 'MyDrive')}</span>
 			</div>
 			<div class="storage-version-value">v{serverConfig.version}</div>
 		</div>
@@ -1260,6 +1260,7 @@
 		>
 			<Icon name="bars" />
 		</button>
+		<div class="mobile-brand"><BrandMark href={resolve('/files')} /></div>
 
 		<!--
 			Search surface is gated on `serverConfig.features.search` —
@@ -1699,10 +1700,38 @@
 		outline: none;
 	}
 
-	/* Clear (×) button sits left of the submit button inside the search field. */
+	.mobile-brand {
+		display: none;
+	}
+
+	@media (width <= 768px) {
+		.top-bar:not(.top-bar--search-active) .mobile-brand {
+			display: flex;
+			position: absolute;
+			left: 50%;
+			transform: translateX(-50%);
+		}
+
+		.mobile-brand :global(.logo-container) {
+			padding: 0;
+			margin: 0;
+			min-height: var(--space-11);
+		}
+
+		.mobile-brand :global(.logo) {
+			width: var(--space-8);
+			height: var(--space-8);
+			margin-inline-end: var(--space-2);
+		}
+
+		.mobile-brand :global(.app-name) {
+			font-size: var(--text-lg);
+		}
+	}
+
 	.search-clear {
 		position: absolute;
-		right: 44px;
+		inset-inline-end: var(--space-2);
 		display: grid;
 		place-items: center;
 		width: 28px;
@@ -1721,7 +1750,7 @@
 
 	.search-kbd {
 		position: absolute;
-		right: 50px;
+		inset-inline-end: var(--space-4);
 		display: none;
 		padding: 1px var(--space-1-5);
 		border: 1px solid var(--color-border);

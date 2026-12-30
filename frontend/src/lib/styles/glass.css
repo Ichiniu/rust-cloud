@@ -1,0 +1,382 @@
+/* Shared chrome for the SPA. Keep filters off the scrolling workspace and
+   its ancestors: they would change the containing block of fixed dialogs. */
+:root {
+	--wallpaper-width: 155%;
+	--glass-wallpaper:
+		linear-gradient(var(--glass-shade), var(--glass-shade)),
+		url('./lagoon.svg') center / var(--wallpaper-width) 100% no-repeat, var(--color-bg-page);
+}
+
+body:has(.main-content) {
+	background: var(--glass-wallpaper);
+	color: var(--color-text);
+}
+
+.main-content {
+	min-width: 0;
+	background: var(--glass-menu);
+}
+
+.logo {
+	box-shadow: var(--glass-button-shadow);
+	flex-shrink: 0;
+}
+
+.logo svg {
+	fill: var(--glass-white);
+}
+
+.app-name {
+	letter-spacing: -0.035em;
+	font-size: var(--text-xl);
+}
+
+.sidebar {
+	background: var(--glass-panel);
+	backdrop-filter: var(--glass-blur);
+	border-inline-end: 1px solid var(--glass-rim);
+	box-shadow: var(--glass-shadow);
+	scroll-padding-block: var(--space-20) var(--space-24);
+}
+
+.sidebar-header {
+	background: var(--color-sidebar-bg-from);
+}
+
+.sidebar .logo-container {
+	margin-bottom: 0;
+}
+
+.sidebar .nav-group__label {
+	text-transform: none;
+	letter-spacing: var(--tracking-normal);
+	font-size: var(--text-sm);
+	padding-top: var(--space-4);
+}
+
+.nav-group--nested .nav-item {
+	margin-inline-start: 0;
+}
+
+.sidebar .nav-item {
+	border-inline: 0;
+	border-radius: var(--radius-full);
+	font-size: var(--text-base);
+	padding-block: var(--space-2-5);
+	min-height: var(--space-11);
+	transition: background-color var(--motion-base) var(--ease-standard);
+}
+
+.sidebar .nav-item[data-section] .oxi-icon {
+	color: var(--color-accent);
+	width: var(--icon-lg);
+	height: var(--icon-lg);
+}
+
+.sidebar .nav-item.active {
+	background: var(--color-accent-gradient);
+	color: var(--color-on-accent);
+	box-shadow: var(--glass-button-shadow);
+}
+
+.sidebar .nav-item.active .oxi-icon {
+	color: inherit;
+}
+
+.sidebar-collapse-btn {
+	border-radius: var(--radius-full);
+}
+
+.storage-container {
+	padding: var(--space-3) var(--space-5);
+	background: var(--color-sidebar-bg-to);
+}
+
+@media (width >= 769px) and (height < 820px) {
+	.sidebar .nav-item {
+		min-height: var(--space-10);
+		padding-block: var(--space-2);
+	}
+}
+
+.storage-title {
+	justify-content: flex-start;
+	margin-bottom: var(--space-2);
+	letter-spacing: var(--tracking-normal);
+}
+
+.storage-info {
+	text-align: start;
+	font-size: var(--text-xs);
+}
+
+.top-bar {
+	background: transparent;
+	border: 0;
+	--top-bar-h: calc(var(--space-16) + env(safe-area-inset-top, 0px));
+}
+
+.top-bar :is(.sidebar-toggle, .search-toggle-btn, .search-back-btn) {
+	background: var(--glass-field);
+	box-shadow: var(--glass-shine), var(--shadow-sm);
+	border-radius: var(--radius-full);
+	width: var(--space-11);
+	height: var(--space-11);
+	color: var(--color-text);
+}
+
+.search-container input {
+	padding-inline: var(--space-11) var(--space-16);
+	border-radius: var(--radius-full);
+	background: var(--glass-field);
+	box-shadow: var(--shadow-xs);
+	height: var(--space-11);
+	font-size: var(--text-md);
+}
+
+.search-container .search-button {
+	inset-inline: var(--space-1) auto;
+	border-radius: var(--radius-full);
+	color: var(--color-text-muted);
+	background: transparent;
+}
+
+.search-container .search-button:hover {
+	color: var(--color-accent);
+}
+
+@media (width <= 480px) {
+	.add-dropdown .btn-primary {
+		width: var(--space-11);
+		padding-inline: 0;
+	}
+
+	.add-dropdown .upload-caret {
+		display: none;
+	}
+
+	/* The add button can wrap to either end of the toolbar on a phone.
+	   Anchor its menu to the available row, not the button's left edge. */
+	.rl-toolbar:has(.add-dropdown) {
+		position: relative;
+	}
+
+	.add-dropdown {
+		position: static;
+	}
+
+	.add-dropdown .upload-dropdown-menu {
+		inset-inline: 0;
+		margin-inline: auto;
+		width: min(100%, 20rem);
+		min-width: 0;
+		max-height: 45dvh;
+		overflow-y: auto;
+	}
+
+	.view-toggle .group-by-btn:has(.group-by-label:not(:empty)) .group-by-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+}
+
+@media (width >= 769px) {
+	:root {
+		--wallpaper-width: 100%;
+	}
+
+	body:has(.main-content) {
+		padding: var(--space-3);
+		gap: var(--space-3);
+	}
+
+	.main-content,
+	.sidebar {
+		border: 1px solid var(--glass-rim);
+		border-radius: var(--glass-radius);
+		box-shadow: var(--glass-shadow);
+	}
+
+	.top-bar {
+		--top-bar-h: var(--space-20);
+		padding-inline: var(--gutter);
+	}
+
+	.search-slot {
+		max-width: 30rem;
+		min-width: 0;
+	}
+
+	.search-container input {
+		font-size: var(--text-base);
+	}
+}
+
+.page-title {
+	font-size: clamp(var(--text-2xl), 3vw, var(--text-4xl));
+	line-height: var(--leading-tight);
+	letter-spacing: -0.035em;
+}
+
+/* Keep the scrollport padding and sticky offsets shared with list headers
+   and grouped rows. Tighten the resting gap with margin only. */
+.page-sticky-header {
+	margin-top: calc(-1 * var(--space-4));
+	background: none;
+	box-shadow: none;
+	margin-bottom: var(--space-3);
+	padding-bottom: var(--space-2);
+}
+
+.page-sticky-header::before {
+	content: '';
+	position: absolute;
+	inset: 0 calc(-1 * var(--gutter));
+	z-index: var(--z-below);
+	pointer-events: none;
+	background: var(--glass-menu);
+	backdrop-filter: var(--glass-blur);
+}
+
+.btn {
+	border-radius: var(--radius-full);
+	font-weight: var(--weight-semibold);
+	padding-inline: var(--space-4);
+}
+
+.btn-primary {
+	box-shadow: var(--glass-button-shadow);
+}
+
+.btn-secondary,
+.view-toggle {
+	border: 1px solid var(--glass-rim);
+	background: var(--glass-field);
+	box-shadow: var(--glass-shine), var(--shadow-sm);
+}
+
+.view-toggle,
+.view-toggle .toggle-btn {
+	border-radius: var(--radius-full);
+	color: var(--color-text-secondary);
+}
+
+.view-toggle .toggle-btn.active {
+	color: var(--color-text);
+	background: var(--color-accent-tint);
+}
+
+.toggle-btn.active .oxi-icon {
+	color: var(--color-accent);
+}
+
+.upload-dropdown-menu,
+.user-menu,
+.notif-panel,
+.group-by-menu {
+	background: var(--glass-menu);
+	border: 1px solid var(--glass-rim);
+	border-radius: var(--radius-4xl);
+	box-shadow: var(--glass-shadow);
+	backdrop-filter: var(--glass-blur);
+}
+
+/* Finder-style icon view. The grid keeps its real selection, drop targets,
+   thumbnail overlays and checkboxes; only the resting chrome recedes. */
+.files-grid-view .file-item {
+	border-radius: var(--radius-4xl);
+}
+
+.files-grid-view .file-item:not(:hover, .selected, .drop-target, .recent-item) {
+	background: transparent;
+	border-color: transparent;
+	box-shadow: none;
+}
+
+.files-grid-view .file-item:hover:not(.selected, .drop-target) {
+	background: var(--glass-field);
+	border-color: var(--glass-rim);
+	box-shadow: var(--shadow-sm);
+}
+
+.files-grid-view .file-item .file-icon {
+	background: transparent;
+	border-radius: var(--radius-3xl);
+	box-shadow: none;
+	aspect-ratio: 1.85;
+	margin-bottom: var(--space-1);
+}
+
+.files-grid-view .file-icon > svg {
+	filter: drop-shadow(0 5px 6px color-mix(in srgb, var(--fk) 22%, transparent));
+}
+
+.files-grid-view .file-item .file-icon > svg {
+	width: 48%;
+	height: 68%;
+}
+
+/* A tab, an inset sheet and a curved front for folders; leave the
+   original glyph in place for forced colours and the drag preview. */
+@media (forced-colors: none) {
+	.files-grid-view .file-icon--folder > svg {
+		visibility: hidden;
+	}
+
+	.files-grid-view .file-icon--folder::before,
+	.files-grid-view .file-icon--folder::after {
+		content: '';
+		position: absolute;
+		width: 48%;
+		border-radius: 9% / 12%;
+		pointer-events: none;
+	}
+
+	.files-grid-view .file-icon--folder::before {
+		top: 16%;
+		height: 70%;
+		background: linear-gradient(var(--fk), var(--color-accent-hover));
+		clip-path: polygon(0 0, 35% 0, 44% 10%, 96% 10%, 100% 15%, 100% 100%, 0 100%);
+	}
+
+	.files-grid-view .file-icon--folder::after {
+		top: 31%;
+		height: 56%;
+		background: var(--glass-folder);
+		box-shadow:
+			0 -5px 0 -2px var(--glass-white),
+			inset 0 1px 1px var(--glass-white),
+			inset 0 -1px 2px var(--color-accent-shadow-lg),
+			0 5px 8px var(--color-accent-ring-strong);
+	}
+}
+
+.files-grid-view .file-item .name-cell {
+	font-size: var(--text-base);
+	font-weight: var(--weight-semibold);
+	letter-spacing: var(--tracking-tight);
+}
+
+.files-grid-view .file-item .grid-meta {
+	font-size: var(--text-xs);
+}
+
+.files-grid-view .file-item .grid-meta__size::before {
+	content: none;
+}
+
+.files-grid-view .file-item .grid-meta__size + .grid-meta__date::before {
+	content: '·';
+	margin-inline-end: var(--space-1);
+}
+
+.files-list-view .file-item {
+	border-radius: var(--radius-2xl);
+}
+
+.files-list-view .file-item .name-cell__text {
+	font-weight: var(--weight-medium);
+}

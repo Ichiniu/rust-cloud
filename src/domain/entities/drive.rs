@@ -110,7 +110,7 @@ pub struct Drive {
     /// "no quota" (rare; reserved for admin overrides). The default
     /// initial quota for a fresh personal drive is taken from the
     /// owner's `auth.users.storage_quota_bytes` at creation time.
-    /// **Mutation is OxiCloud-admin only** (docs/plan/drive.md §7) —
+    /// **Mutation is MyDrive-admin only** (docs/plan/drive.md §7) —
     /// not in the drive `owner` role bundle.
     pub quota_bytes: Option<i64>,
     /// Running total of bytes consumed. Maintained incrementally by
@@ -179,7 +179,7 @@ pub struct DrivePolicies {
     /// move endpoints. Lands paired with D6's cross-drive move work.
     pub forbid_cross_drive_move: bool,
     /// Locks the Owner-role membership set: no owner can be added,
-    /// removed, or demoted by another owner — only OxiCloud admin can
+    /// removed, or demoted by another owner — only MyDrive admin can
     /// change the Owner roster. Editor / Viewer mutations by remaining
     /// owners are unaffected. Personal drives are already
     /// single-owner-immutable via `refuse_if_personal`, so this policy
@@ -602,7 +602,7 @@ impl DrivePolicies {
         );
         Err(DomainError::operation_not_supported(
             "Drive",
-            "This drive's Owner membership is locked — only OxiCloud admin can change owners.",
+            "This drive's Owner membership is locked — only MyDrive admin can change owners.",
         ))
     }
 

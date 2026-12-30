@@ -34,7 +34,7 @@ use crate::application::dtos::grant_dto::{ResourceContentDto, ResourceTypeDto};
 ///   `storage.files.media_sort_date` column, so uploads without EXIF
 ///   fall back to when their content last changed rather than sinking
 ///   to NULL.
-/// - `CreatedAt` — "when did this file ARRIVE in OxiCloud". Pure
+/// - `CreatedAt` — "when did this file ARRIVE in MyDrive". Pure
 ///   `storage.files.created_at`; EXIF capture date ignored. Useful
 ///   for the operator-style "recently uploaded" view.
 /// - `ModifiedAt` (`modified_at` on the wire) — "when did this file's

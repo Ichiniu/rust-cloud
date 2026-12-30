@@ -179,7 +179,7 @@ pub struct MagicLinkAuthDto {
 }
 
 /// OIDC / SSO block within [`AuthDto`]. Carries the enablement
-/// flag plus a list of configured providers. Today OxiCloud
+/// flag plus a list of configured providers. Today MyDrive
 /// supports one OIDC provider per deployment, so `providers` is
 /// either a one-element list or empty — but the array shape is
 /// future-proof for the planned multi-provider work (one deployment

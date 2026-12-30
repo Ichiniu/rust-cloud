@@ -1,12 +1,12 @@
 {
-	"name": "OxiCloud",
-	"short_name": "OxiCloud",
+	"name": "MyDrive",
+	"short_name": "MyDrive",
 	"description": "Fast, private cloud storage built with Rust.",
 	"start_url": "/",
 	"scope": "/",
 	"display": "standalone",
-	"background_color": "#0f172a",
-	"theme_color": "#0f172a",
+	"background_color": "#effaf6",
+	"theme_color": "#effaf6",
 	"icons": [
 		{
 			"src": "/logo/logo-plain.svg",

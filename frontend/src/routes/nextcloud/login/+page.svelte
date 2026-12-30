@@ -24,7 +24,7 @@
 	const passwordLoginEnabled = $derived(serverConfig.auth.password.enabled);
 </script>
 
-<svelte:head><title>{t('app.title', 'OxiCloud')}</title></svelte:head>
+<svelte:head><title>{t('app.title', 'MyDrive')}</title></svelte:head>
 
 <div class="auth-container">
 	<div class="auth-panel">
@@ -36,7 +36,7 @@
 					/>
 				</svg>
 			</div>
-			<div class="auth-logo-text"><span class="brand-oxi">Oxi</span>Cloud</div>
+			<div class="auth-logo-text"><span class="brand-prefix">My</span>Drive</div>
 		</div>
 
 		<h1 class="auth-title">{t('nextcloud.grant_title', 'Grant access')}</h1>

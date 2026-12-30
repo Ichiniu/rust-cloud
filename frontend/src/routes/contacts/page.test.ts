@@ -38,7 +38,7 @@ const book: AddressBook = {
 const systemBook: AddressBook = {
 	...book,
 	id: 'system',
-	name: 'OxiCloud Users',
+	name: 'MyDrive Users',
 	owner_id: 'system',
 	is_readonly: true,
 	is_system: true
@@ -111,9 +111,9 @@ it('separates the system directory from the real address books', async () => {
 	await waitFor(() => expect(listContacts).toHaveBeenCalled());
 
 	const picker = screen.getByTestId('contacts-book-select');
-	expect(within(picker).queryByText('OxiCloud Users')).toBeNull();
+	expect(within(picker).queryByText('MyDrive Users')).toBeNull();
 	await fireEvent.click(picker);
-	expect(screen.queryByRole('option', { name: /OxiCloud Users/ })).toBeNull();
+	expect(screen.queryByRole('option', { name: /MyDrive Users/ })).toBeNull();
 	expect(screen.getByRole('option', { name: /Team/ })).toBeTruthy();
 	expect((screen.getByTestId('contacts-new') as HTMLButtonElement).disabled).toBe(false);
 

@@ -21,6 +21,7 @@
 	import { i18n, setLocale, t, type Locale } from '$lib/i18n/index.svelte';
 	import { loginErrorMessage } from '$lib/auth/loginError';
 	import AppSplash from '$lib/components/AppSplash.svelte';
+	import BrandMark from '$lib/components/BrandMark.svelte';
 	import LanguageSelect from '$lib/components/LanguageSelect.svelte';
 	import { session } from '$lib/stores/session.svelte';
 	import { serverConfig } from '$lib/stores/serverConfig.svelte';
@@ -608,7 +609,7 @@
 </script>
 
 <svelte:head>
-	<title>{t('app.title', 'OxiCloud')}</title>
+	<title>{t('app.title', 'MyDrive')}</title>
 </svelte:head>
 
 {#if willRedirect}
@@ -622,17 +623,19 @@
 	<AppSplash label="Signing in" testid="login-redirect-loader" />
 {:else}
 	<div class="auth-container">
-		<div class="auth-panel">
-			<div class="auth-logo">
-				<div class="auth-logo-icon">
-					<svg viewBox="95 67 320 320" aria-hidden="true">
-						<path
-							d="M345 310c32 0 58-26 58-58s-26-58-58-58c-6.2 0-12 0.9-17.5 2.7C318 166 289 143 255 143c-34.3 0-63.1 22.6-73 53.7C176.9 195.7 171 195 165 195c-32 0-58 26-58 58s26 58 58 58h180z"
-						/>
-					</svg>
-				</div>
-				<div class="auth-logo-text"><span class="brand-oxi">Oxi</span>Cloud</div>
+		<header class="auth-header">
+			<BrandMark />
+			<div class="auth-lang">
+				<LanguageSelect
+					label={t('settings.language', 'Language')}
+					testid="login-language-select"
+					value={i18n.locale}
+					onchange={(loc) => void setLocale(loc as Locale)}
+				/>
 			</div>
+		</header>
+		<div class="auth-panel">
+			<div class="auth-emblem" aria-hidden="true"></div>
 
 			<!-- Form paints immediately alongside the logo — the onMount
 			     probes (OIDC code exchange, session probe, providers
@@ -1182,23 +1185,146 @@
 					</div>
 				{/if}
 			{/if}
-
-			<div class="auth-lang">
-				<LanguageSelect
-					label={t('settings.language', 'Language')}
-					testid="login-language-select"
-					value={i18n.locale}
-					onchange={(loc) => void setLocale(loc as Locale)}
-				/>
-			</div>
 		</div>
 	</div>
 {/if}
 
 <style>
-	.auth-lang {
-		margin-top: var(--space-5);
-		text-align: center;
+	/* Let a tall setup form scroll from its first field even with the
+       software keyboard open. The normal sign-in card stays centred. */
+	.auth-container {
+		--header-height: calc(var(--space-20) + env(safe-area-inset-top, 0px));
+		justify-content: flex-start;
+		overflow-y: auto;
+		background: var(--glass-wallpaper);
+		padding: 0 var(--space-4) env(safe-area-inset-bottom, 0);
+	}
+
+	.auth-container::before {
+		opacity: 0.22;
+	}
+
+	.auth-container::after {
+		content: '';
+		min-height: var(--space-6);
+		flex: 0 1 var(--header-height);
+	}
+
+	.auth-header {
+		display: flex;
+		flex: none;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+		min-height: var(--header-height);
+		padding: env(safe-area-inset-top, 0) 0 0;
+		position: relative;
+	}
+
+	.auth-header :global(.logo-container) {
+		margin: 0;
+		padding: 0;
+		color: var(--color-text);
+	}
+
+	.auth-lang :global(select) {
+		border: 1px solid var(--glass-rim);
+		background-color: var(--glass-panel);
+		box-shadow: var(--glass-shine);
+		color: var(--color-text);
+		border-radius: var(--radius-full);
+		padding-block: var(--space-2);
+		padding-inline-start: var(--space-4);
+		max-width: 42vw;
+	}
+
+	.auth-panel {
+		width: min(100%, 27rem);
+		max-width: none;
+		margin-block: auto;
+		padding: var(--space-8) var(--space-6);
+		background: var(--glass-panel);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-rim);
+		border-radius: var(--space-9);
+		box-shadow: var(--glass-shadow);
+	}
+
+	.auth-emblem {
+		height: var(--space-16);
+		background: url('./cloud.svg') center / contain no-repeat;
+		filter: drop-shadow(0 7px 9px var(--color-accent-ring-strong));
+		margin-bottom: var(--space-3);
+	}
+
+	.auth-title {
+		font-size: var(--text-4xl);
+		letter-spacing: -0.04em;
+		line-height: var(--leading-tight);
+		margin-bottom: var(--space-6);
+	}
+
+	.auth-input-group {
+		margin-bottom: var(--space-4);
+	}
+
+	.auth-label {
+		margin: 0 var(--space-1) var(--space-1-5);
+		font-size: var(--text-sm);
+	}
+
+	.auth-input {
+		transition-property: background-color, border-color, box-shadow;
+		border: 1px solid var(--color-border-medium);
+		background: var(--glass-field);
+		border-radius: var(--radius-3xl);
+		min-height: var(--space-12);
+		font-size: var(--text-md);
+		box-shadow: var(--glass-shine);
+	}
+
+	.auth-input:focus {
+		border-color: var(--color-accent);
+		background: var(--color-bg-surface);
+	}
+
+	.auth-pw-toggle {
+		width: var(--space-11);
+		height: var(--space-11);
+		right: var(--space-0-5);
+	}
+
+	.auth-button {
+		transition-property: transform, box-shadow, filter;
+		border-radius: var(--radius-full);
+		box-shadow: var(--glass-button-shadow);
+		font-weight: var(--weight-semibold);
+		min-height: var(--space-12);
+	}
+
+	.auth-toggle {
+		color: var(--color-text-secondary);
+	}
+
+	.auth-toggle-link {
+		font-weight: var(--weight-semibold);
+		color: var(--color-text);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
+	@media (width >= 640px) {
+		.auth-header {
+			padding-inline: var(--space-5);
+		}
+
+		.auth-panel {
+			padding: var(--space-10);
+		}
+
+		.auth-emblem {
+			height: var(--space-20);
+		}
 	}
 
 	.auth-error--dismissible {

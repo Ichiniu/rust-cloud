@@ -788,7 +788,7 @@ impl BlobStorageBackend for S3BlobBackend {
                             "S3 enumeration stalled after {requests} request(s) and {} \
                              non-blob key(s) without reaching a blob, so no resume cursor \
                              can be produced. Bucket '{}' likely holds a large foreign \
-                             namespace — give OxiCloud a dedicated bucket.",
+                             namespace — give MyDrive a dedicated bucket.",
                             unknowns.len(),
                             self.bucket,
                         ),

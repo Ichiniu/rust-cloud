@@ -7,7 +7,8 @@ test.describe('SPA · authentication', () => {
     await expect(page.getByTestId('login-username-input')).toBeVisible();
     await expect(page.getByTestId('login-password-input')).toBeVisible();
     await expect(page.getByTestId('login-submit-btn')).toBeVisible();
-    await expect(page).toHaveTitle(/OxiCloud/i);
+    await expect(page).toHaveTitle('MyDrive');
+    await expect(page.locator('.auth-header .app-name')).toHaveText('MyDrive');
   });
 
   test('wrong password is rejected with an error', async ({ page }) => {

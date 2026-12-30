@@ -208,9 +208,10 @@
 		max-height: calc(100dvh - 16px);
 		overflow-y: auto;
 		padding: var(--space-1);
-		background: var(--color-bg-surface);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-md);
-		box-shadow: var(--shadow-lg);
+		background: var(--glass-menu);
+		backdrop-filter: var(--glass-blur);
+		border: 1px solid var(--glass-rim);
+		border-radius: var(--radius-4xl);
+		box-shadow: var(--glass-shadow);
 	}
 </style>

@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "OxiCloud API",
-    "description": "REST API for OxiCloud — self-hosted cloud storage, calendar & contacts",
+    "title": "MyDrive API",
+    "description": "REST API for MyDrive — self-hosted cloud storage, calendar & contacts",
     "license": {
       "name": "MIT"
     },
@@ -14,7 +14,7 @@
         "tags": [
           "contacts"
         ],
-        "summary": "List all address books accessible to the current user (owned + shared),\nplus the virtual read-only system book listing all OxiCloud users.",
+        "summary": "List all address books accessible to the current user (owned + shared),\nplus the virtual read-only system book listing all MyDrive users.",
         "operationId": "list_address_books",
         "responses": {
           "200": {
@@ -212,7 +212,7 @@
         "tags": [
           "contacts"
         ],
-        "summary": "List contacts in an address book.\n`book_id = \"system\"` returns all OxiCloud users (excluding the caller).",
+        "summary": "List contacts in an address book.\n`book_id = \"system\"` returns all MyDrive users (excluding the caller).",
         "operationId": "list_contacts",
         "parameters": [
           {
@@ -385,7 +385,7 @@
         "tags": [
           "contacts"
         ],
-        "summary": "Get a single contact. Returns an `ETag` header for optimistic concurrency.\n`book_id = \"system\"` looks up an OxiCloud user by UUID.",
+        "summary": "Get a single contact. Returns an `ETag` header for optimistic concurrency.\n`book_id = \"system\"` looks up a MyDrive user by UUID.",
         "operationId": "get_contact",
         "parameters": [
           {
@@ -5897,7 +5897,7 @@
           "auth"
         ],
         "summary": "OIDC Back-Channel Logout 1.0 receiver.",
-        "description": "The IdP POSTs a signed `logout_token` JWT here when a user's SSO\nsession ends (they logged out elsewhere, admin revoked the session,\naccount was disabled). Body is `application/x-www-form-urlencoded`\nper spec §2.5 with a single `logout_token` field.\n\nResponse codes are constrained by the spec (§2.8):\n- 200 on successful processing (including a validated token that\n  matched no OxiCloud sessions — the notification is still \"handled\").\n- 400 on any validation failure (bad signature, expired, missing\n  required claims, replay). We do NOT return 200 with an error body.\n\nThis endpoint is public: no auth middleware, no CSRF, no cookie.\nThe `logout_token` signature IS the authentication — an unsigned or\nwrongly-signed token gets rejected by the OIDC service validator.",
+        "description": "The IdP POSTs a signed `logout_token` JWT here when a user's SSO\nsession ends (they logged out elsewhere, admin revoked the session,\naccount was disabled). Body is `application/x-www-form-urlencoded`\nper spec §2.5 with a single `logout_token` field.\n\nResponse codes are constrained by the spec (§2.8):\n- 200 on successful processing (including a validated token that\n  matched no MyDrive sessions — the notification is still \"handled\").\n- 400 on any validation failure (bad signature, expired, missing\n  required claims, replay). We do NOT return 200 with an error body.\n\nThis endpoint is public: no auth middleware, no CSRF, no cookie.\nThe `logout_token` signature IS the authentication — an unsigned or\nwrongly-signed token gets rejected by the OIDC service validator.",
         "operationId": "oidc_backchannel_logout",
         "requestBody": {
           "description": "Form-encoded body with a single `logout_token` field (the signed JWT from the IdP)",
@@ -8875,7 +8875,7 @@
         "tags": [
           "drives"
         ],
-        "summary": "`PATCH /api/drives/{id}/policies` — **OxiCloud-admin only** policy\nupdate (D5).",
+        "summary": "`PATCH /api/drives/{id}/policies` — **MyDrive-admin only** policy\nupdate (D5).",
         "description": "Policies were originally owner-mutable, but that made them\nself-policing soft caps — an owner could disable\n`forbid_external_sharing`, create the grant, and re-enable. For\ncompliance-grade enforcement, mutation is restricted to the\ntenant operator (admin role), mirroring the same carve-out that\nguards `drives.quota_bytes` and `users.storage_quota_bytes` (§7).\n\nNon-admin callers receive `404` (anti-enumeration — same response\nas \"drive does not exist\", so a probe can't tell apart \"no such\ndrive\" from \"policies are admin-managed\").\n\nPartial merge into the JSONB `policies` column; the post-merge\ntyped view is returned.\n\nAudit: emits `drive.policy_changed` with `by = <admin_user_id>`\nand every key's post-merge value (steady-state observability).",
         "operationId": "update_drive_policies",
         "parameters": [
@@ -8912,7 +8912,7 @@
             }
           },
           "404": {
-            "description": "Drive not found OR caller is not OxiCloud admin",
+            "description": "Drive not found OR caller is not MyDrive admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -8934,7 +8934,7 @@
         "tags": [
           "drives"
         ],
-        "summary": "`PATCH /api/drives/{id}/quota` — **OxiCloud-admin only** storage-cap\nmutation for **shared** drives (D4).",
+        "summary": "`PATCH /api/drives/{id}/quota` — **MyDrive-admin only** storage-cap\nmutation for **shared** drives (D4).",
         "description": "Personal drives are refused with `400 InvalidInput` — their\neffective cap comes from the owner user's\n`users.storage_quota_bytes` envelope (memory\n`project_user_envelope_quota_model`); use\n`PUT /api/admin/users/{id}/quota` instead. Allowing a per-personal-\ndrive quota here would fork the model into two competing paths.\n\nNon-admin callers receive `404` (anti-enumeration — same shape as\n\"no such drive\", so a probe can't distinguish \"drive doesn't\nexist\" from \"quota edit is admin-only\"). Matches the pattern\nestablished by `update_drive_policies` above.\n\n**Soft-quota semantic on reduction.** A newly-lowered quota may\nland BELOW the drive's current `used_bytes`. The write succeeds;\n`storage_usage_service` then blocks new writes on\n`used + delta > quota`, so owners of a shared drive that's now\nover its freshly-reduced cap can only shrink (delete) until they\ncome back under. Existing content is never retroactively touched\n— matches xfs `xfs_quota` / ext4 `edquota` behaviour on quota\nshrink.\n\nCache invalidation: the repo drops `readable_cache` +\n`default_drive_cache` (both embed the whole drive row incl.\n`quota_bytes`), matching the `update_policies` pattern.\n\nAudit: emits `drive.quota_changed` with `new_quota_bytes`,\n`used_bytes`, and `over_quota` — so an operator grepping\n`audit drive.quota_changed` can spot a shrink that landed the\ndrive in the over-quota delete-only state.",
         "operationId": "update_drive_quota",
         "parameters": [
@@ -8981,7 +8981,7 @@
             }
           },
           "404": {
-            "description": "Drive not found OR caller is not OxiCloud admin",
+            "description": "Drive not found OR caller is not MyDrive admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -16646,7 +16646,7 @@
             }
           }
         ],
-        "description": "Why the backend write-lock is held.\n\nOne variant per operation shape. The admin API's `External`\nvariant covers operator-driven quiesce (restic / borg / filesystem\nsnapshot) — anything OxiCloud itself doesn't know how to perform.\n\nSerialized as JSON into\n`admin_settings.storage.backend_write_lock_holder` for restart\nsurvival. A missing or malformed value is treated as \"not held\",\nnever as a wedge — a corrupt DB row must never block writes\nforever."
+        "description": "Why the backend write-lock is held.\n\nOne variant per operation shape. The admin API's `External`\nvariant covers operator-driven quiesce (restic / borg / filesystem\nsnapshot) — anything MyDrive itself doesn't know how to perform.\n\nSerialized as JSON into\n`admin_settings.storage.backend_write_lock_holder` for restart\nsurvival. A missing or malformed value is treated as \"not held\",\nnever as a wedge — a corrupt DB row must never block writes\nforever."
       },
       "BackendWriteLockStatusDto": {
         "type": "object",
@@ -17507,7 +17507,7 @@
       },
       "CreateGrantDto": {
         "type": "object",
-        "description": "`POST /api/grants` — create or refresh a role assignment.\n\nStrictly role-keyed since the cleanup PR: callers send exactly one\nrole; the engine writes a single row in `storage.role_grants`. The\nhistorical per-permission shape (`permissions: [...]`) was dropped —\nthe OxiCloud UI is the only known caller and it already sends `role`.",
+        "description": "`POST /api/grants` — create or refresh a role assignment.\n\nStrictly role-keyed since the cleanup PR: callers send exactly one\nrole; the engine writes a single row in `storage.role_grants`. The\nhistorical per-permission shape (`permissions: [...]`) was dropped —\nthe MyDrive UI is the only known caller and it already sends `role`.",
         "required": [
           "subject",
           "resource",
@@ -18817,7 +18817,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Storage cap in bytes. `None` means \"no quota\" (admin override /\nfuture system drives). Mutation is OxiCloud-admin only — drive\nowners cannot self-grant capacity."
+            "description": "Storage cap in bytes. `None` means \"no quota\" (admin override /\nfuture system drives). Mutation is MyDrive-admin only — drive\nowners cannot self-grant capacity."
           },
           "root_folder_id": {
             "type": "string",
@@ -18897,7 +18897,7 @@
           },
           "forbid_owner_role_change": {
             "type": "boolean",
-            "description": "Locks the Owner-role membership set: no owner can be added,\nremoved, or demoted by another owner — only OxiCloud admin can\nchange the Owner roster. Editor / Viewer mutations by remaining\nowners are unaffected. Personal drives are already\nsingle-owner-immutable via `refuse_if_personal`, so this policy\nonly adds value on shared drives. Enforced at\n`DriveManagementService::set_member_role` (refuses Owner role\nwrites) and `::remove_member` (refuses Owner removals) when the\ncaller is non-admin.",
+            "description": "Locks the Owner-role membership set: no owner can be added,\nremoved, or demoted by another owner — only MyDrive admin can\nchange the Owner roster. Editor / Viewer mutations by remaining\nowners are unaffected. Personal drives are already\nsingle-owner-immutable via `refuse_if_personal`, so this policy\nonly adds value on shared drives. Enforced at\n`DriveManagementService::set_member_role` (refuses Owner role\nwrites) and `::remove_member` (refuses Owner removals) when the\ncaller is non-admin.",
             "default": false
           },
           "forbid_public_links": {
@@ -20948,7 +20948,7 @@
       },
       "OAuthErrorResponse": {
         "type": "object",
-        "description": "RFC 6749 § 5.2 / RFC 7009 § 2.2.1 OAuth 2.0 error response body.\n\nThis is the SPEC-REQUIRED shape for OAuth-flavoured endpoints that\nfederated identity providers call directly — our OIDC Back-Channel\nLogout receiver at `/api/auth/oidc/backchannel-logout`, and any\nfuture endpoint we expose for a federated IdP to probe. Its shape\nis NOT ours to redesign: compliant IdPs parse exactly these two\nfields, and some reject responses that carry sibling fields they\ndon't recognise.\n\n`error` here is a **lowercase_snake OAuth error code** (e.g.\n`invalid_request`, `invalid_token`, `unsupported_token_type`), NOT\nthe OxiCloud machine `error_type` discriminator used elsewhere.\nSpecifically distinct from `ApiErrorBody.error_type`: an IdP sees\n`invalid_request` and knows it must retry/resign; our SPA sees\n`error_type: InvalidInput` and shows a localised message. Different\naudiences, different vocabularies — keeping two shapes keeps either\none honest.\n\nUsed by:\n  * `oidc_backchannel_logout` — 400 on validation failure,\n    503 when OIDC isn't configured.",
+        "description": "RFC 6749 § 5.2 / RFC 7009 § 2.2.1 OAuth 2.0 error response body.\n\nThis is the SPEC-REQUIRED shape for OAuth-flavoured endpoints that\nfederated identity providers call directly — our OIDC Back-Channel\nLogout receiver at `/api/auth/oidc/backchannel-logout`, and any\nfuture endpoint we expose for a federated IdP to probe. Its shape\nis NOT ours to redesign: compliant IdPs parse exactly these two\nfields, and some reject responses that carry sibling fields they\ndon't recognise.\n\n`error` here is a **lowercase_snake OAuth error code** (e.g.\n`invalid_request`, `invalid_token`, `unsupported_token_type`), NOT\nthe MyDrive machine `error_type` discriminator used elsewhere.\nSpecifically distinct from `ApiErrorBody.error_type`: an IdP sees\n`invalid_request` and knows it must retry/resign; our SPA sees\n`error_type: InvalidInput` and shows a localised message. Different\naudiences, different vocabularies — keeping two shapes keeps either\none honest.\n\nUsed by:\n  * `oidc_backchannel_logout` — 400 on validation failure,\n    503 when OIDC isn't configured.",
         "required": [
           "error",
           "error_description"
@@ -20968,7 +20968,7 @@
       },
       "OidcAuthDto": {
         "type": "object",
-        "description": "OIDC / SSO block within [`AuthDto`]. Carries the enablement\nflag plus a list of configured providers. Today OxiCloud\nsupports one OIDC provider per deployment, so `providers` is\neither a one-element list or empty — but the array shape is\nfuture-proof for the planned multi-provider work (one deployment\nfederating multiple IdPs) and lets the FE loop over providers\nwithout an array-vs-scalar refactor later.\n\nDeployment-wide policies (`enabled`, `auto_redirect`) stay on\nthe sub-object top; per-provider identity (`issuer`,\n`provider_name`, `authorize_endpoint`) lives inside each\n[`OidcProviderDto`].",
+        "description": "OIDC / SSO block within [`AuthDto`]. Carries the enablement\nflag plus a list of configured providers. Today MyDrive\nsupports one OIDC provider per deployment, so `providers` is\neither a one-element list or empty — but the array shape is\nfuture-proof for the planned multi-provider work (one deployment\nfederating multiple IdPs) and lets the FE loop over providers\nwithout an array-vs-scalar refactor later.\n\nDeployment-wide policies (`enabled`, `auto_redirect`) stay on\nthe sub-object top; per-provider identity (`issuer`,\n`provider_name`, `authorize_endpoint`) lives inside each\n[`OidcProviderDto`].",
         "required": [
           "enabled",
           "auto_redirect",
@@ -21664,7 +21664,7 @@
       },
       "PhotoOrderBy": {
         "type": "string",
-        "description": "Sort axis for `GET /api/photos/resources` (§3).\n\nThe three axes serve distinct questions:\n\n- `CapturedAt` (default) — \"when was this photo TAKEN\". Orders by\n  `COALESCE(captured_at, content_modified_at)` via the materialised\n  `storage.files.media_sort_date` column, so uploads without EXIF\n  fall back to when their content last changed rather than sinking\n  to NULL.\n- `CreatedAt` — \"when did this file ARRIVE in OxiCloud\". Pure\n  `storage.files.created_at`; EXIF capture date ignored. Useful\n  for the operator-style \"recently uploaded\" view.\n- `ModifiedAt` (`modified_at` on the wire) — \"when did this file's\n  CONTENT last change\". Reads `storage.files.content_modified_at`,\n  so a rename, move or trash transition does *not* resurface a row\n  — only a real content mutation does.\n\nAll three axes paginate on the same `(sort_value, id)` keyset,\njust over different columns. The cursor carries the axis so a\nmid-scroll flip is rejected by the handler with 400 rather than\nsilently drifting pagination.",
+        "description": "Sort axis for `GET /api/photos/resources` (§3).\n\nThe three axes serve distinct questions:\n\n- `CapturedAt` (default) — \"when was this photo TAKEN\". Orders by\n  `COALESCE(captured_at, content_modified_at)` via the materialised\n  `storage.files.media_sort_date` column, so uploads without EXIF\n  fall back to when their content last changed rather than sinking\n  to NULL.\n- `CreatedAt` — \"when did this file ARRIVE in MyDrive\". Pure\n  `storage.files.created_at`; EXIF capture date ignored. Useful\n  for the operator-style \"recently uploaded\" view.\n- `ModifiedAt` (`modified_at` on the wire) — \"when did this file's\n  CONTENT last change\". Reads `storage.files.content_modified_at`,\n  so a rename, move or trash transition does *not* resurface a row\n  — only a real content mutation does.\n\nAll three axes paginate on the same `(sort_value, id)` keyset,\njust over different columns. The cursor carries the axis so a\nmid-scroll flip is rejected by the handler with 400 rather than\nsilently drifting pagination.",
         "enum": [
           "captured_at",
           "created_at",
@@ -22311,7 +22311,7 @@
       },
       "RoleDto": {
         "type": "string",
-        "description": "Wire-format wrapper around the domain `Role` enum. Carries the\nserde/utoipa derives. Maps 1:1 to/from `Role` via `From`.\n\nThe historical `\"admin\"` alias for `Owner` (used during the D-Prep\ndual-write window for cached clients) has been retired in the cleanup\nPR — the OxiCloud UI emits `\"owner\"` exclusively. Stragglers receive\na 422 on POST/PUT, which surfaces the upgrade cleanly.",
+        "description": "Wire-format wrapper around the domain `Role` enum. Carries the\nserde/utoipa derives. Maps 1:1 to/from `Role` via `From`.\n\nThe historical `\"admin\"` alias for `Owner` (used during the D-Prep\ndual-write window for cached clients) has been retired in the cleanup\nPR — the MyDrive UI emits `\"owner\"` exclusively. Stragglers receive\na 422 on POST/PUT, which surfaces the upgrade cleanly.",
         "enum": [
           "viewer",
           "commenter",

@@ -203,10 +203,12 @@
 		width: min(92vw, 32rem);
 		max-height: 90vh;
 		max-height: calc(100dvh - var(--space-16));
-		background: var(--color-bg-surface);
+		background: var(--glass-menu);
+		border: 1px solid var(--glass-rim);
+		backdrop-filter: var(--glass-blur);
 		color: var(--color-text);
-		border-radius: var(--radius-3xl);
-		box-shadow: var(--shadow-xl);
+		border-radius: var(--glass-radius);
+		box-shadow: var(--glass-shadow);
 		animation: modal-pop var(--motion-moderate) var(--ease-standard);
 	}
 
@@ -288,8 +290,8 @@
 		gap: var(--space-3);
 		padding: var(--space-4) var(--space-6) var(--space-5);
 		border-top: 1px solid var(--color-border);
-		border-radius: 0 0 var(--radius-3xl) var(--radius-3xl);
-		background: var(--color-bg-subtle);
+		border-radius: 0 0 var(--glass-radius) var(--glass-radius);
+		background: var(--glass-field);
 	}
 
 	.modal__body :global(form) {
